@@ -19,7 +19,12 @@
 #define DIVISION_G        5
 #define ADC_GAIN          128   /* 1, 2, 64, 128 */
 #define ADC_SPS           80    /* 10 or 80 */
-#define FILTER_LEN        16    /* moving average length, max 32 */
+/* Filter: FILTER_STAGES moving averages in series, FILTER_TAPS long each */
+#define FILTER_TAPS       8     /* 1..FILTER_MAX_TAPS */
+#define FILTER_STAGES     4     /* 1..FILTER_MAX_STAGES */
+#define FILTER_MAX_TAPS   32    /* sets RAM use */
+#define FILTER_MAX_STAGES 4
+#define STABLE_LEN        16    /* filtered outputs checked for stability */
 #define ZERO_RANGE_PCT    2     /* "z" limit: +/- % of capacity from calibration zero */
 #define STABLE_BAND_G     DIVISION_G     /* max spread inside the filter window */
 #define SETTLE_DISCARD    1     /* samples dropped after a channel switch */

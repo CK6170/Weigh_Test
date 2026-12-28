@@ -55,12 +55,12 @@ int main(void)
         reads[0] = reads[1] = 0;
         level[ch] = ch ? -3000 : 8000;
         app_init(&a, &io, mode);
-        run(&a, 40);
-        assert(reads[ch] == 40 && reads[!ch] == 0);   /* other cell never read */
+        run(&a, 100);
+        assert(reads[ch] == 100 && reads[!ch] == 0);   /* other cell never read */
         assert(scale_counts(&a.scale[ch]) == level[ch]); /* sign extension */
         assert(scale_zero(&a.scale[ch]));
         level[ch] += 500000;                           /* 500 g */
-        run(&a, FILTER_LEN);
+        run(&a, 100);
         assert(scale_calibrate(&a.scale[ch], 500));
         assert(scale_net_g(&a.scale[ch]) == 500);
         assert(scale_tare(&a.scale[ch]) && scale_net_g(&a.scale[ch]) == 0);
@@ -70,12 +70,12 @@ int main(void)
     /* Two-channel mode keeps the channels apart. */
     level[0] = 1111; level[1] = 2222;
     app_init(&a, &io, LC_BOTH);
-    run(&a, 80);
+    run(&a, 400);
     assert(scale_counts(&a.scale[0]) == 1111 && scale_counts(&a.scale[1]) == 2222);
 
     /* Modbus registers and refusals. */
     assert(req(&a, 6, 0, 1, tx) == 8 && a.mode == LC_CH1_ONLY);
-    run(&a, 20);
+    run(&a, 100);
     assert(req(&a, 3, 20, 1, tx) == 7 && tx[4] == 0);  /* CH2 disabled */
     assert(req(&a, 3, 10, 1, tx) == 7 && (tx[4] & 3) == 3);
     assert(req(&a, 6, 1, 11, tx) == 5 && tx[1] == 0x86); /* zero CH2 refused */
@@ -85,17 +85,17 @@ int main(void)
     offset_cals = 0;
     app_init(&a, &io, LC_CH1_ONLY);
     assert(g1 == 1 && g0 == 1 && fast == 1);           /* 128, 80 SPS */
-    level[0] = 1000; run(&a, 40);
+    level[0] = 1000; run(&a, 100);
     assert(offset_cals == 1);
     cli_exec(&a, "zero", out_s, sizeof out_s);  assert(!strncmp(out_s, "OK", 2));
-    level[0] = 2001000; run(&a, 40);
+    level[0] = 2001000; run(&a, 100);
     cli_exec(&a, "cal 2000", out_s, sizeof out_s); assert(!strncmp(out_s, "OK", 2));
     cli_exec(&a, "w", out_s, sizeof out_s);     assert(strstr(out_s, "net=2000 g"));
     cli_exec(&a, "raw", out_s, sizeof out_s);   assert(strstr(out_s, "last=2001000"));
-    level[0] = 1000 + 50000; run(&a, 40);             /* 50 g drift */
+    level[0] = 1000 + 50000; run(&a, 100);             /* 50 g drift */
     cli_exec(&a, "z", out_s, sizeof out_s);     assert(!strncmp(out_s, "OK", 2));
     assert(scale_net_g(&a.scale[0]) == 0 && a.scale[0].zero_counts == 1000);
-    level[0] = 1000 + 500000; run(&a, 40);            /* outside 2 % */
+    level[0] = 1000 + 500000; run(&a, 100);            /* outside 2 % */
     cli_exec(&a, "z", out_s, sizeof out_s);     assert(!strncmp(out_s, "ERR", 3));
     assert(scale_net_g(&a.scale[0]) == 450);
     cli_exec(&a, "tare", out_s, sizeof out_s);  assert(a.scale[0].tare_g == 450);
@@ -108,6 +108,20 @@ int main(void)
     cli_exec(&a, "gain 64", out_s, sizeof out_s); assert(g1 == 1 && g0 == 0 && !a.scale[0].calibrated);
     cli_exec(&a, "gain 5", out_s, sizeof out_s);  assert(!strncmp(out_s, "ERR", 3));
     cli_exec(&a, "cal x", out_s, sizeof out_s);   assert(!strncmp(out_s, "ERR", 3));
+
+    /* 8 x 4 step response: nothing until full, then settles after 29 samples */
+    scale_t f;
+    scale_init(&f);
+    for (int i = 0; i < 28; i++) scale_push(&f, 0);
+    assert(f.hist_n == 0);
+    scale_push(&f, 0);
+    assert(f.hist_n == 1);
+    for (int i = 0; i < 28; i++) scale_push(&f, 80000);
+    assert(scale_counts(&f) < 80000);
+    scale_push(&f, 80000);
+    assert(scale_counts(&f) == 80000);
+    cli_exec(&a, "filter 16 2", out_s, sizeof out_s); assert(a.scale[1].taps == 16);
+    cli_exec(&a, "filter 33 1", out_s, sizeof out_s); assert(!strncmp(out_s, "ERR", 3));
 
     puts("all tests passed");
     return 0;

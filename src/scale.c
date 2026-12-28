@@ -14,28 +14,58 @@ void scale_init(scale_t *s)
 {
     memset(s, 0, sizeof *s);
     /* Also sets the stability band until the scale is calibrated. */
+    s->taps = FILTER_TAPS;
+    s->stages = FILTER_STAGES;
     s->counts_per_g = 1000.0f;   /* placeholder until calibrated */
 }
 
+void scale_flush(scale_t *s)
+{
+    memset(s->stage, 0, sizeof s->stage);
+    s->n = s->hist_n = s->hist_head = 0;
+}
+
+bool scale_set_filter(scale_t *s, int taps, int stages)
+{
+    if (taps < 1 || taps > FILTER_MAX_TAPS || stages < 1 || stages > FILTER_MAX_STAGES)
+        return false;
+    s->taps = taps;
+    s->stages = stages;
+    scale_flush(s);
+    return true;
+}
+
 /**
- * Add one ADC sample to the filter.
+ * Add one ADC sample to the filter. Each stage is a moving average that
+ * feeds the next one. A stage passes nothing on until it is full, so the
+ * first output appears after stages * (taps - 1) + 1 samples.
+ * The cascade is a symmetric FIR: delay = stages * (taps - 1) / 2 samples.
  * @param raw signed ADC counts
  */
 void scale_push(scale_t *s, int32_t raw)
 {
     s->last_raw = raw;
-    s->buf[s->head] = raw;
-    s->head = (s->head + 1) % FILTER_LEN;
-    if (s->n < FILTER_LEN) s->n++;
+    if (s->n < 30000) s->n++;
+    int32_t v = raw;
+    for (int k = 0; k < s->stages; k++) {
+        /* running sum: add the newest sample, drop the oldest */
+        if (s->stage[k].n == s->taps) s->stage[k].sum -= s->stage[k].buf[s->stage[k].head];
+        else s->stage[k].n++;
+        s->stage[k].buf[s->stage[k].head] = v;
+        s->stage[k].sum += v;
+        s->stage[k].head = (s->stage[k].head + 1) % s->taps;
+        if (s->stage[k].n < s->taps) return;
+        v = (int32_t)(s->stage[k].sum / s->taps);
+    }
+    s->hist[s->hist_head] = v;
+    s->hist_head = (s->hist_head + 1) % STABLE_LEN;
+    if (s->hist_n < STABLE_LEN) s->hist_n++;
 }
 
-/* @return moving average of the stored samples, 0 if there are none. */
+/* @return latest filter output, 0 while the filter is still filling. */
 int32_t scale_counts(const scale_t *s)
 {
-    /* 64-bit sum, so that adding many 24-bit samples cannot overflow. */
-    int64_t sum = 0;
-    for (int i = 0; i < s->n; i++) sum += s->buf[i];
-    return s->n ? (int32_t)(sum / s->n) : 0;
+    return s->hist_n ? s->hist[(s->hist_head + STABLE_LEN - 1) % STABLE_LEN] : 0;
 }
 
 /* @return true if the latest sample is at an ADC full-scale limit. */
@@ -45,16 +75,16 @@ bool scale_saturated(const scale_t *s)
 }
 
 /**
- * @return true if the filter is full and the spread of its samples is
- *         within STABLE_BAND_G.
+ * @return true if the last STABLE_LEN filter outputs are within
+ *         STABLE_BAND_G of each other.
  */
 bool scale_stable(const scale_t *s)
 {
-    if (s->n < FILTER_LEN) return false;
-    int32_t lo = s->buf[0], hi = s->buf[0];
-    for (int i = 1; i < s->n; i++) {
-        if (s->buf[i] < lo) lo = s->buf[i];
-        if (s->buf[i] > hi) hi = s->buf[i];
+    if (s->hist_n < STABLE_LEN) return false;
+    int32_t lo = s->hist[0], hi = s->hist[0];
+    for (int i = 1; i < STABLE_LEN; i++) {
+        if (s->hist[i] < lo) lo = s->hist[i];
+        if (s->hist[i] > hi) hi = s->hist[i];
     }
     return (float)(hi - lo) <= fabsf(s->counts_per_g) * STABLE_BAND_G;
 }

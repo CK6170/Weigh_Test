@@ -12,11 +12,21 @@
 /**
  * State of one weighing channel. Held in RAM only: calibration, zero and
  * tare are lost at power-off.
- * buf, n, head : moving-average ring buffer, its fill level and write index
+ *   taps, stages : filter shape
+ * stage        : one moving average per stage (ring buffer and running sum)
+ * n            : samples received since the last flush (saturates)
+ * hist         : latest filter outputs, used for the stability check
  */
 typedef struct {
-    int32_t buf[FILTER_LEN];
-    int     n, head;
+    int     taps, stages;
+    struct {
+        int32_t buf[FILTER_MAX_TAPS];
+        int64_t sum;
+        int     n, head;
+    } stage[FILTER_MAX_STAGES];
+    int     n;
+    int32_t hist[STABLE_LEN];
+    int     hist_n, hist_head;
     int32_t zero_counts;     /* empty platform */
     float   counts_per_g;    /* from span calibration */
     int32_t zero_offset;     /* operating zero, relative to zero_counts */
@@ -28,6 +38,10 @@ typedef struct {
 
 void    scale_init(scale_t *s);
 void    scale_push(scale_t *s, int32_t raw);
+/** Empty the filter. Calibration and tare are kept. */
+void    scale_flush(scale_t *s);
+/** Change the filter shape and flush. @return false if out of range. */
+bool    scale_set_filter(scale_t *s, int taps, int stages);
 int32_t scale_counts(const scale_t *s);              /* filtered */
 bool    scale_saturated(const scale_t *s);             /* ADC input out of range */
 bool    scale_stable(const scale_t *s);

@@ -12,7 +12,8 @@ static const char HELP[] =
     "raw | w | z [ch]\r\n"
     "tare [chN] (again clears) | tare <grams> [ch] (preset)\r\n"
     "calibration: zero [ch], then cal <grams> [ch]\r\n"
-    "gain 1|2|64|128 | rate 10|80 | mode 1|2|3 (3=both) | info\r\n";
+    "gain 1|2|64|128 | rate 10|80 | mode 1|2|3 (3=both) | info\r\n"
+    "filter <taps 1-32> <stages 1-4>\r\n";
 
 /**
  * Format the reply for "raw" (weight = 0) or "w" (weight = 1), one line
@@ -63,7 +64,8 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
     if (!strcmp(cmd, "w"))   { show(a, 1, out, n); return; }
     if (!strcmp(cmd, "help")) { snprintf(out, n, "%s", HELP); return; }
     if (!strcmp(cmd, "info")) {
-        snprintf(out, n, "gain=%d rate=%d mode=%d\r\n", a->gain, a->sps, a->mode);
+        snprintf(out, n, "gain=%d rate=%d mode=%d filter=%dx%d\r\n",
+                 a->gain, a->sps, a->mode, a->taps, a->stages);
         return;
     }
     if (!strcmp(cmd, "tare")) {
@@ -103,6 +105,10 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
         return;
     }
     if (!strcmp(cmd, "rate"))      ok = has && app_set_rate(a, (int)v);
+    else if (!strcmp(cmd, "filter")) {
+        long st = strtol(p2, &end, 10);
+        ok = has && p2[0] && !*end && app_set_filter(a, (int)v, (int)st);
+    }
     else if (!strcmp(cmd, "mode")) ok = has && app_set_mode(a, (int)v);
     snprintf(out, n, ok ? "OK\r\n" : "ERR, type help\r\n");
 }

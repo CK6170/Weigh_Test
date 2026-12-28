@@ -43,14 +43,14 @@ static void m_delay(uint32_t u) { (void)u; }
 static void m_gain(int a, int b) { static const int t[] = {1, 2, 64, 128}; gain_now = t[a * 2 + b]; }
 static const ads1232_io_t io = { m_sclk, m_pin, m_a0, m_dout, m_delay, m_gain, m_pin };
 
-/* Read a line, run it, and take 100 samples before the next prompt. */
+/* Read a line, run it, and take 400 samples before the next prompt. */
 int main(void)
 {
     app_t a; char line[64], out[256];
     app_init(&a, &io, LC_MODE);
     puts("simulator: type help, load <grams>, exit");
     for (;;) {
-        for (int i = 0; i < 100; i++) app_poll(&a);
+        for (int i = 0; i < 400; i++) app_poll(&a);
         printf("> "); fflush(stdout);
         if (!fgets(line, sizeof line, stdin)) return 0;
         line[strcspn(line, "\r\n")] = 0;

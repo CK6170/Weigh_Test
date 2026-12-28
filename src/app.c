@@ -28,7 +28,7 @@ bool app_set_mode(app_t *a, int mode)
 {
     if (mode < LC_CH1_ONLY || mode > LC_BOTH) return false;
     a->mode = mode;
-    for (int i = 0; i < 2; i++) { a->scale[i].n = 0; a->scale[i].head = 0; }
+    for (int i = 0; i < 2; i++) scale_flush(&a->scale[i]);
     start_channel(a, mode == LC_CH2_ONLY ? 1 : 0);
     return true;
 }
@@ -36,7 +36,7 @@ bool app_set_mode(app_t *a, int mode)
 /* Empty both filters after an ADC setting change. */
 static void restart_filter(app_t *a)
 {
-    for (int i = 0; i < 2; i++) { a->scale[i].n = 0; a->scale[i].head = 0; }
+    for (int i = 0; i < 2; i++) scale_flush(&a->scale[i]);
     a->discard = 4;          /* let the digital filter settle */
 }
 
@@ -54,8 +54,19 @@ bool app_set_gain(app_t *a, int gain)
     a->gain = gain;
     scale_init(&a->scale[0]);    /* old calibration is wrong at a new gain */
     scale_init(&a->scale[1]);
+    app_set_filter(a, a->taps, a->stages);  /* scale_init reset the shape */
     restart_filter(a);
     a->adc_cal = true;
+    return true;
+}
+
+/** Set the filter shape of both channels. @return false if out of range. */
+bool app_set_filter(app_t *a, int taps, int stages)
+{
+    if (!scale_set_filter(&a->scale[0], taps, stages)) return false;
+    scale_set_filter(&a->scale[1], taps, stages);
+    a->taps = taps;
+    a->stages = stages;
     return true;
 }
 
@@ -80,6 +91,8 @@ bool app_set_rate(app_t *a, int sps)
 void app_init(app_t *a, const ads1232_io_t *io, int mode)
 {
     a->io = io;
+    a->taps = FILTER_TAPS;
+    a->stages = FILTER_STAGES;
     scale_init(&a->scale[0]);
     scale_init(&a->scale[1]);
     ads1232_power_up(io);
