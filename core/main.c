@@ -46,7 +46,7 @@ int main(void)
 #ifdef PINS_CONFIRMED
     board_gpio_init();
     board_uart_init();
-    app_init(&app, &board_io, LC_MODE);
+    app_init(&app, &board_io, LC_CHANNEL);
     /* Main loop. */
     for (;;) {
         app_poll(&app);

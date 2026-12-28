@@ -3,5 +3,5 @@ test:
 	./test_bin
 
 sim:
-	gcc -std=c11 -Wall -Iinc src/*.c tools/sim.c -lm -o sim_bin
+	gcc -g -O0 -std=c11 -Wall -Iinc src/*.c tools/sim.c -lm -o sim_bin
 	./sim_bin

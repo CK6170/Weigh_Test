@@ -5,7 +5,7 @@ STM32F103C8T6, ADS1232 (24-bit, 2 channels), REF5025, RS-485, 12/24 V, SWD heade
 No schematic. Pins in port/port_stm32.c are PLACEHOLDERS: never treat them as real.
 
 ## Layout
-inc/config.h  load cell mode, capacity, division, filter
+inc/config.h  channel, capacity, division, filter
 src/          portable logic, no HAL includes (runs on PC)
 port/         STM32 HAL glue only
 tests/        PC tests with a simulated ADC
@@ -13,11 +13,11 @@ tests/        PC tests with a simulated ADC
 ## Rules
 - Run `make test` after every change to src/ or inc/.
 - C11, no dynamic memory. 64 KB flash, 20 KB RAM.
-- One-load-cell mode must never switch the ADC channel.
+- One load cell at a time (ch 1|2). There is no two-channel mode.
 - Do not change chip option bytes or read protection without asking.
 
 ## Still missing
-Real pin map, UART/RS-485 frame handling, saving calibration to flash,
+Real pin map, Saving calibration to flash,
 periodic ADC offset calibration, watchdog, SPEED/GAIN pin setup.
 
 ## Build
@@ -30,3 +30,7 @@ No CubeMX .ioc file: the project was assembled by hand from ST's repositories.
 src/cli.c: text commands on USART1 (PA9/PA10, 115200, unverified).
 tools/sim.c: same commands on the PC (`make sim`).
 SPEED/GAIN1/GAIN0 are assumed wired to the MCU (PB12-14 are placeholders).
+
+## Protocol
+No Modbus. Text commands (src/cli.c) over RS-485 via a UART, half duplex.
+DE pin PA8 is a placeholder.

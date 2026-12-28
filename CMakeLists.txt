@@ -6,7 +6,7 @@ set(CPU -mcpu=cortex-m3 -mthumb)
 
 add_executable(weigh.elf
   core/main.c core/system_stm32f1xx.c core/startup_stm32f103xb.s port/port_stm32.c
-  src/ads1232.c src/scale.c src/app.c src/modbus.c src/cli.c
+  src/ads1232.c src/scale.c src/app.c src/cli.c
   ${HAL}/Src/stm32f1xx_hal.c ${HAL}/Src/stm32f1xx_hal_cortex.c
   ${HAL}/Src/stm32f1xx_hal_rcc.c ${HAL}/Src/stm32f1xx_hal_rcc_ex.c
   ${HAL}/Src/stm32f1xx_hal_gpio.c ${HAL}/Src/stm32f1xx_hal_gpio_ex.c

@@ -2,7 +2,10 @@
  * @file  port_stm32.c
  * STM32F103 pin, delay and UART code (ST HAL).
  *
- * WARNING: the ADS1232 pins are PLACEHOLDERS and the UART pins are assumed.
+ * RS-485: the MCU UART (TTL) goes to a transceiver on the board. Half duplex,
+ * so received characters are not echoed.
+ *
+ * WARNING: the ADS1232 pins are PLACEHOLDERS; UART and DE pins are assumed.
  * Verify them on the board before defining PINS_CONFIRMED.
  */
 #include "stm32f1xx_hal.h"
@@ -65,7 +68,10 @@ void board_gpio_init(void)
     g.Pin = DOUT_PIN; HAL_GPIO_Init(DOUT_PORT, &g);
 }
 
-/* Text console on USART1: PA9 = TX, PA10 = RX, 115200 8N1 (verify on board) */
+/* Text commands over RS-485. USART1: PA9 = TX, PA10 = RX, 115200 8N1.
+   DE drives the transceiver DE and /RE pins together. Verify all three. */
+#define DE_PORT GPIOA
+#define DE_PIN  GPIO_PIN_8   /* TODO */
 /* rx is a ring buffer: the interrupt writes at rx_head, the main loop reads at rx_tail. */
 static UART_HandleTypeDef uart;
 static volatile uint8_t rx[128];
@@ -82,12 +88,14 @@ void USART1_IRQHandler(void)
 }
 
 /**
- * Send a string. Blocks until sent (about 87 us per character), so a long
- * reply pauses ADC polling briefly.
+ * Send a string over RS-485: drive the bus, send, release it.
+ * HAL_UART_Transmit returns only after the last stop bit has left.
  */
 static void uart_send(const char *s)
 {
+    HAL_GPIO_WritePin(DE_PORT, DE_PIN, GPIO_PIN_SET);
     HAL_UART_Transmit(&uart, (const uint8_t *)s, (uint16_t)strlen(s), 100);
+    HAL_GPIO_WritePin(DE_PORT, DE_PIN, GPIO_PIN_RESET);
 }
 
 /* Set up PA9/PA10, USART1 and the receive interrupt, then print a banner. */
@@ -96,6 +104,9 @@ void board_uart_init(void)
     __HAL_RCC_GPIOA_CLK_ENABLE();
     __HAL_RCC_USART1_CLK_ENABLE();
     GPIO_InitTypeDef g = {0};
+    HAL_GPIO_WritePin(DE_PORT, DE_PIN, GPIO_PIN_RESET);   /* listen */
+    g.Pin = DE_PIN; g.Mode = GPIO_MODE_OUTPUT_PP; g.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(DE_PORT, &g);
     g.Pin = GPIO_PIN_9;  g.Mode = GPIO_MODE_AF_PP; g.Speed = GPIO_SPEED_FREQ_HIGH;
     HAL_GPIO_Init(GPIOA, &g);
     g.Pin = GPIO_PIN_10; g.Mode = GPIO_MODE_INPUT; g.Pull = GPIO_PULLUP;
@@ -114,29 +125,23 @@ void board_uart_init(void)
     uart_send("\r\nready, type help\r\n");
 }
 
-/**
- * Echo received characters, handle backspace and run each completed line.
- * Call from the main loop.
- */
+/* Collect a line and run it. CR or LF ends a command. */
 void board_uart_poll(app_t *a)
 {
     static char line[32];
     static unsigned len;
-    static char out[256];
+    static char out[320];
     while (rx_tail != rx_head) {
         char c = (char)rx[rx_tail++ % sizeof rx];
         if (c == '\r' || c == '\n') {
             if (!len) continue;
             line[len] = 0; len = 0;
-            uart_send("\r\n");
             cli_exec(a, line, out, sizeof out);
             uart_send(out);
         } else if ((c == '\b' || c == 127) && len) {
-            len--; uart_send("\b \b");
+            len--;
         } else if (c >= ' ' && c < 127 && len < sizeof line - 1) {
             line[len++] = c;
-            char echo[2] = { c, 0 };
-            uart_send(echo);
         }
     }
 }
