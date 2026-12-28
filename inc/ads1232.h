@@ -10,6 +10,8 @@ typedef struct {
     void (*a0)(int level);
     int  (*dout)(void);
     void (*delay_us)(uint32_t us);
+    void (*gain)(int g1, int g0);
+    void (*speed)(int fast);
 } ads1232_io_t;
 
 void    ads1232_power_up(const ads1232_io_t *io);

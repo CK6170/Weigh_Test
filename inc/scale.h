@@ -10,6 +10,8 @@ typedef struct {
     int32_t zero_counts;     /* empty platform */
     float   counts_per_g;    /* from span calibration */
     int32_t tare_g;
+    int32_t last_raw;        /* latest unfiltered sample */
+    bool    calibrated;
 } scale_t;
 
 void    scale_init(scale_t *s);

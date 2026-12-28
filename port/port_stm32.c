@@ -1,7 +1,8 @@
 /* STM32 HAL glue. Add to the CubeMX project.
    ALL PINS ARE PLACEHOLDERS: replace after tracing the real board. */
 #include "stm32f1xx_hal.h"
-#include "app.h"
+#include "cli.h"
+#include <string.h>
 
 #define SCLK_PORT GPIOB
 #define SCLK_PIN  GPIO_PIN_0    /* TODO */
@@ -12,6 +13,19 @@
 #define A0_PORT   GPIOB
 #define A0_PIN    GPIO_PIN_11   /* TODO */
 
+#define SPEED_PORT GPIOB
+#define SPEED_PIN  GPIO_PIN_12  /* TODO */
+#define GAIN1_PORT GPIOB
+#define GAIN1_PIN  GPIO_PIN_13  /* TODO */
+#define GAIN0_PORT GPIOB
+#define GAIN0_PIN  GPIO_PIN_14  /* TODO */
+
+static void gain(int g1, int g0)
+{
+    HAL_GPIO_WritePin(GAIN1_PORT, GAIN1_PIN, g1 ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(GAIN0_PORT, GAIN0_PIN, g0 ? GPIO_PIN_SET : GPIO_PIN_RESET);
+}
+static void speed(int f) { HAL_GPIO_WritePin(SPEED_PORT, SPEED_PIN, f ? GPIO_PIN_SET : GPIO_PIN_RESET); }
 static void sclk(int v) { HAL_GPIO_WritePin(SCLK_PORT, SCLK_PIN, v ? GPIO_PIN_SET : GPIO_PIN_RESET); }
 static void pdwn(int v) { HAL_GPIO_WritePin(PDWN_PORT, PDWN_PIN, v ? GPIO_PIN_SET : GPIO_PIN_RESET); }
 static void a0(int v)   { HAL_GPIO_WritePin(A0_PORT, A0_PIN, v ? GPIO_PIN_SET : GPIO_PIN_RESET); }
@@ -21,7 +35,7 @@ static void delay_us(uint32_t us)
     for (volatile uint32_t i = us * (SystemCoreClock / 4000000u); i; i--) { }
 }
 
-const ads1232_io_t board_io = { sclk, pdwn, a0, dout, delay_us };
+const ads1232_io_t board_io = { sclk, pdwn, a0, dout, delay_us, gain, speed };
 
 /* In main.c, after MX_GPIO_Init():
        static app_t app;
@@ -39,7 +53,75 @@ void board_gpio_init(void)
     g.Pin = SCLK_PIN; HAL_GPIO_Init(SCLK_PORT, &g);
     g.Pin = PDWN_PIN; HAL_GPIO_Init(PDWN_PORT, &g);
     g.Pin = A0_PIN;   HAL_GPIO_Init(A0_PORT, &g);
+    g.Pin = SPEED_PIN; HAL_GPIO_Init(SPEED_PORT, &g);
+    g.Pin = GAIN1_PIN; HAL_GPIO_Init(GAIN1_PORT, &g);
+    g.Pin = GAIN0_PIN; HAL_GPIO_Init(GAIN0_PORT, &g);
     g.Mode = GPIO_MODE_INPUT;
     g.Pull = GPIO_PULLUP;
     g.Pin = DOUT_PIN; HAL_GPIO_Init(DOUT_PORT, &g);
+}
+
+/* Text console on USART1: PA9 = TX, PA10 = RX, 115200 8N1 (verify on board) */
+static UART_HandleTypeDef uart;
+static volatile uint8_t rx[128];
+static volatile uint32_t rx_head, rx_tail;
+
+void USART1_IRQHandler(void)
+{
+    uint32_t sr = USART1->SR;
+    if (sr & (USART_SR_RXNE | USART_SR_ORE)) {
+        uint8_t c = (uint8_t)USART1->DR;       /* also clears overrun */
+        if (rx_head - rx_tail < sizeof rx) rx[rx_head++ % sizeof rx] = c;
+    }
+}
+
+static void uart_send(const char *s)
+{
+    HAL_UART_Transmit(&uart, (const uint8_t *)s, (uint16_t)strlen(s), 100);
+}
+
+void board_uart_init(void)
+{
+    __HAL_RCC_GPIOA_CLK_ENABLE();
+    __HAL_RCC_USART1_CLK_ENABLE();
+    GPIO_InitTypeDef g = {0};
+    g.Pin = GPIO_PIN_9;  g.Mode = GPIO_MODE_AF_PP; g.Speed = GPIO_SPEED_FREQ_HIGH;
+    HAL_GPIO_Init(GPIOA, &g);
+    g.Pin = GPIO_PIN_10; g.Mode = GPIO_MODE_INPUT; g.Pull = GPIO_PULLUP;
+    HAL_GPIO_Init(GPIOA, &g);
+    uart.Instance = USART1;
+    uart.Init.BaudRate = 115200;
+    uart.Init.WordLength = UART_WORDLENGTH_8B;
+    uart.Init.StopBits = UART_STOPBITS_1;
+    uart.Init.Parity = UART_PARITY_NONE;
+    uart.Init.Mode = UART_MODE_TX_RX;
+    uart.Init.HwFlowCtl = UART_HWCONTROL_NONE;
+    uart.Init.OverSampling = UART_OVERSAMPLING_16;
+    HAL_UART_Init(&uart);
+    __HAL_UART_ENABLE_IT(&uart, UART_IT_RXNE);
+    HAL_NVIC_EnableIRQ(USART1_IRQn);
+    uart_send("\r\nready, type help\r\n");
+}
+
+void board_uart_poll(app_t *a)
+{
+    static char line[32];
+    static unsigned len;
+    static char out[256];
+    while (rx_tail != rx_head) {
+        char c = (char)rx[rx_tail++ % sizeof rx];
+        if (c == '\r' || c == '\n') {
+            if (!len) continue;
+            line[len] = 0; len = 0;
+            uart_send("\r\n");
+            cli_exec(a, line, out, sizeof out);
+            uart_send(out);
+        } else if ((c == '\b' || c == 127) && len) {
+            len--; uart_send("\b \b");
+        } else if (c >= ' ' && c < 127 && len < sizeof line - 1) {
+            line[len++] = c;
+            char echo[2] = { c, 0 };
+            uart_send(echo);
+        }
+    }
 }

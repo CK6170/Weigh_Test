@@ -1,8 +1,11 @@
 #include "stm32f1xx_hal.h"
 #include "app.h"
+#include "cli.h"
 
 extern const ads1232_io_t board_io;
 void board_gpio_init(void);
+void board_uart_init(void);
+void board_uart_poll(app_t *a);
 
 static app_t app;
 
@@ -35,8 +38,12 @@ int main(void)
     clock_init();
 #ifdef PINS_CONFIRMED
     board_gpio_init();
+    board_uart_init();
     app_init(&app, &board_io, LC_MODE);
-    for (;;) app_poll(&app);
+    for (;;) {
+        app_poll(&app);
+        board_uart_poll(&app);
+    }
 #else
     for (;;) { }   /* drives no pins until the pin map is verified */
 #endif

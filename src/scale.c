@@ -10,6 +10,7 @@ void scale_init(scale_t *s)
 
 void scale_push(scale_t *s, int32_t raw)
 {
+    s->last_raw = raw;
     s->buf[s->head] = raw;
     s->head = (s->head + 1) % FILTER_LEN;
     if (s->n < FILTER_LEN) s->n++;
@@ -67,5 +68,6 @@ bool scale_calibrate(scale_t *s, int32_t known_g)
     int32_t d = scale_counts(s) - s->zero_counts;
     if (d > -1000 && d < 1000) return false;     /* no real load */
     s->counts_per_g = (float)d / (float)known_g; /* sign handles reversed wiring */
+    s->calibrated = true;
     return true;
 }

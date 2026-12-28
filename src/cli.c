@@ -1,0 +1,72 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "cli.h"
+
+static const char HELP[] =
+    "raw | w | zero [ch] | tare [ch] | cal <grams> [ch]\r\n"
+    "gain 1|2|64|128 | rate 10|80 | mode 1|2|3 (3=both) | info\r\n";
+
+static void show(const app_t *a, int weight, char *out, size_t n)
+{
+    size_t used = 0;
+    out[0] = 0;
+    for (int i = 0; i < 2 && used < n; i++) {
+        if (!app_channel_enabled(a, i)) continue;
+        const scale_t *s = &a->scale[i];
+        if (!s->n)
+            used += snprintf(out + used, n - used, "CH%d no data yet\r\n", i + 1);
+        else if (!weight)
+            used += snprintf(out + used, n - used, "CH%d last=%ld avg=%ld\r\n",
+                             i + 1, (long)s->last_raw, (long)scale_counts(s));
+        else if (!s->calibrated)
+            used += snprintf(out + used, n - used, "CH%d NOT CALIBRATED\r\n", i + 1);
+        else
+            used += snprintf(out + used, n - used, "CH%d net=%ld g tare=%ld g %s%s\r\n",
+                             i + 1, (long)scale_net_g(s), (long)s->tare_g,
+                             scale_stable(s) ? "stable" : "moving",
+                             scale_overload(s) ? " OVERLOAD" : "");
+    }
+}
+
+void cli_exec(app_t *a, const char *line, char *out, size_t n)
+{
+    char cmd[8] = "", p1[12] = "", p2[4] = "";
+    sscanf(line, "%7s %11s %3s", cmd, p1, p2);
+    char *end;
+    long v = strtol(p1, &end, 10);
+    int has = p1[0] && !*end;
+    bool ok = false;
+
+    if (!strcmp(cmd, "raw")) { show(a, 0, out, n); return; }
+    if (!strcmp(cmd, "w"))   { show(a, 1, out, n); return; }
+    if (!strcmp(cmd, "help")) { snprintf(out, n, "%s", HELP); return; }
+    if (!strcmp(cmd, "info")) {
+        snprintf(out, n, "gain=%d rate=%d mode=%d\r\n", a->gain, a->sps, a->mode);
+        return;
+    }
+    if (!strcmp(cmd, "zero") || !strcmp(cmd, "tare") || !strcmp(cmd, "cal")) {
+        const char *chs = cmd[0] == 'c' ? p2 : p1;
+        /* default channel: CH2 in CH2-only mode, otherwise CH1 */
+        int ch = !chs[0] ? (a->mode == LC_CH2_ONLY) :
+                 !strcmp(chs, "1") ? 0 : !strcmp(chs, "2") ? 1 : -1;
+        if (ch < 0 || !app_channel_enabled(a, ch)) {
+            snprintf(out, n, "ERR channel\r\n"); return;
+        }
+        scale_t *s = &a->scale[ch];
+        if (cmd[0] == 'z')      ok = scale_zero(s);
+        else if (cmd[0] == 't') ok = scale_tare(s);
+        else ok = has && v > 0 && v <= CAPACITY_G && scale_calibrate(s, (int32_t)v);
+        snprintf(out, n, ok ? "OK %s CH%d\r\n" : "ERR %s CH%d (unstable, bad value or no load)\r\n",
+                 cmd, ch + 1);
+        return;
+    }
+    if (!strcmp(cmd, "gain")) {
+        ok = has && app_set_gain(a, (int)v);
+        snprintf(out, n, ok ? "OK, now zero and calibrate again\r\n" : "ERR gain\r\n");
+        return;
+    }
+    if (!strcmp(cmd, "rate"))      ok = has && app_set_rate(a, (int)v);
+    else if (!strcmp(cmd, "mode")) ok = has && app_set_mode(a, (int)v);
+    snprintf(out, n, ok ? "OK\r\n" : "ERR, type help\r\n");
+}

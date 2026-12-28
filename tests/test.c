@@ -1,14 +1,19 @@
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 #include "modbus.h"
+#include "cli.h"
 
 /* Simulated ADS1232 */
 static int32_t level[2] = { 8000, -3000 };
 static int sel, clk, pulses, reads[2], out;
 static uint32_t word;
+static int fresh, offset_cals, g1, g0, fast;
 static void m_sclk(int v)
 {
-    if (v && !clk) {
+    if (v && !clk && pulses == 0 && !fresh) offset_cals++;   /* 26th clock */
+    else if (v && !clk) {
+        fresh = 0;
         if (pulses == 0) word = (uint32_t)level[sel] & 0xFFFFFF;
         out = pulses < 24 ? (word >> (23 - pulses)) & 1 : 1;
         if (++pulses == 25) { pulses = 0; reads[sel]++; out = 0; }
@@ -17,9 +22,11 @@ static void m_sclk(int v)
 }
 static void m_pdwn(int v) { (void)v; }
 static void m_a0(int v) { sel = v; }
-static int  m_dout(void) { return out; }
+static int  m_dout(void) { if (!clk) { fresh = 1; return 0; } return out; }
+static void m_gain(int a, int b) { g1 = a; g0 = b; }
+static void m_speed(int f) { fast = f; }
 static void m_delay(uint32_t u) { (void)u; }
-static const ads1232_io_t io = { m_sclk, m_pdwn, m_a0, m_dout, m_delay };
+static const ads1232_io_t io = { m_sclk, m_pdwn, m_a0, m_dout, m_delay, m_gain, m_speed };
 
 static void run(app_t *a, int n) { while (n--) app_poll(a); }
 
@@ -40,8 +47,8 @@ int main(void)
         reads[0] = reads[1] = 0;
         level[ch] = ch ? -3000 : 8000;
         app_init(&a, &io, mode);
-        run(&a, 20);
-        assert(reads[ch] == 20 && reads[!ch] == 0);   /* other cell never read */
+        run(&a, 40);
+        assert(reads[ch] == 40 && reads[!ch] == 0);   /* other cell never read */
         assert(scale_counts(&a.scale[ch]) == level[ch]); /* sign extension */
         assert(scale_zero(&a.scale[ch]));
         level[ch] += 500000;                           /* 500 g */
@@ -62,6 +69,22 @@ int main(void)
     assert(req(&a, 3, 20, 1, tx) == 7 && tx[4] == 0);  /* CH2 disabled */
     assert(req(&a, 3, 10, 1, tx) == 7 && (tx[4] & 3) == 3);
     assert(req(&a, 6, 1, 11, tx) == 5 && tx[1] == 0x86); /* zero CH2 refused */
+
+    char out_s[256];
+    offset_cals = 0;
+    app_init(&a, &io, LC_CH1_ONLY);
+    assert(g1 == 1 && g0 == 1 && fast == 1);           /* 128, 80 SPS */
+    level[0] = 1000; run(&a, 40);
+    assert(offset_cals == 1);
+    cli_exec(&a, "zero", out_s, sizeof out_s);  assert(!strncmp(out_s, "OK", 2));
+    level[0] = 2001000; run(&a, 40);
+    cli_exec(&a, "cal 2000", out_s, sizeof out_s); assert(!strncmp(out_s, "OK", 2));
+    cli_exec(&a, "w", out_s, sizeof out_s);     assert(strstr(out_s, "net=2000 g"));
+    cli_exec(&a, "raw", out_s, sizeof out_s);   assert(strstr(out_s, "last=2001000"));
+    cli_exec(&a, "rate 10", out_s, sizeof out_s); assert(fast == 0 && a.scale[0].calibrated);
+    cli_exec(&a, "gain 64", out_s, sizeof out_s); assert(g1 == 1 && g0 == 0 && !a.scale[0].calibrated);
+    cli_exec(&a, "gain 5", out_s, sizeof out_s);  assert(!strncmp(out_s, "ERR", 3));
+    cli_exec(&a, "cal x", out_s, sizeof out_s);   assert(!strncmp(out_s, "ERR", 3));
 
     puts("all tests passed");
     return 0;

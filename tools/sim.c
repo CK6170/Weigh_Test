@@ -1,0 +1,46 @@
+/* PC simulator: the real app and commands with a fake ADS1232.
+   Extra commands: load <grams>, quit */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "cli.h"
+
+static int load_g, gain_now = 128, sel, clk, pulses, fresh, out_bit;
+static uint32_t word;
+
+static void m_sclk(int v)
+{
+    if (v && !clk && !(pulses == 0 && !fresh)) {
+        fresh = 0;
+        if (pulses == 0) {
+            long c = 5000 + (long)load_g * 1700 * gain_now / 128 + rand() % 201 - 100;
+            if (sel) c = -c;
+            word = (uint32_t)c & 0xFFFFFF;
+        }
+        out_bit = pulses < 24 ? (word >> (23 - pulses)) & 1 : 1;
+        if (++pulses == 25) pulses = 0;
+    }
+    clk = v;
+}
+static int  m_dout(void) { if (!clk) { fresh = 1; return 0; } return out_bit; }
+static void m_pin(int v) { (void)v; }
+static void m_a0(int v) { sel = v; }
+static void m_delay(uint32_t u) { (void)u; }
+static void m_gain(int a, int b) { static const int t[] = {1, 2, 64, 128}; gain_now = t[a * 2 + b]; }
+static const ads1232_io_t io = { m_sclk, m_pin, m_a0, m_dout, m_delay, m_gain, m_pin };
+
+int main(void)
+{
+    app_t a; char line[64], out[256];
+    app_init(&a, &io, LC_MODE);
+    puts("simulator: type help, load <grams>, quit");
+    for (;;) {
+        for (int i = 0; i < 100; i++) app_poll(&a);
+        printf("> "); fflush(stdout);
+        if (!fgets(line, sizeof line, stdin) || !strncmp(line, "quit", 4)) return 0;
+        line[strcspn(line, "\r\n")] = 0;
+        if (sscanf(line, "load %d", &load_g) == 1) continue;
+        cli_exec(&a, line, out, sizeof out);
+        fputs(out, stdout);
+    }
+}

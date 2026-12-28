@@ -6,13 +6,17 @@ set(CPU -mcpu=cortex-m3 -mthumb)
 
 add_executable(weigh.elf
   core/main.c core/system_stm32f1xx.c core/startup_stm32f103xb.s port/port_stm32.c
-  src/ads1232.c src/scale.c src/app.c src/modbus.c
+  src/ads1232.c src/scale.c src/app.c src/modbus.c src/cli.c
   ${HAL}/Src/stm32f1xx_hal.c ${HAL}/Src/stm32f1xx_hal_cortex.c
   ${HAL}/Src/stm32f1xx_hal_rcc.c ${HAL}/Src/stm32f1xx_hal_rcc_ex.c
   ${HAL}/Src/stm32f1xx_hal_gpio.c ${HAL}/Src/stm32f1xx_hal_gpio_ex.c
   ${HAL}/Src/stm32f1xx_hal_dma.c ${HAL}/Src/stm32f1xx_hal_flash.c
   ${HAL}/Src/stm32f1xx_hal_flash_ex.c ${HAL}/Src/stm32f1xx_hal_pwr.c
-  ${HAL}/Src/stm32f1xx_hal_exti.c)
+  ${HAL}/Src/stm32f1xx_hal_exti.c ${HAL}/Src/stm32f1xx_hal_uart.c)
+option(PINS_CONFIRMED "Pin map verified on the board" OFF)
+if(PINS_CONFIRMED)
+  target_compile_definitions(weigh.elf PRIVATE PINS_CONFIRMED)
+endif()
 target_include_directories(weigh.elf PRIVATE inc core ${HAL}/Inc
   Drivers/CMSIS/Include Drivers/CMSIS/Device/ST/STM32F1xx/Include)
 target_compile_definitions(weigh.elf PRIVATE STM32F103xB USE_HAL_DRIVER)

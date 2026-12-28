@@ -25,3 +25,8 @@ periodic ADC offset calibration, watchdog, SPEED/GAIN pin setup.
 core/ = startup, linker script, clock, main. Drivers/ = ST vendor code, do not edit.
 Define PINS_CONFIRMED only after the pin map is verified on the real board.
 No CubeMX .ioc file: the project was assembled by hand from ST's repositories.
+
+## Console
+src/cli.c: text commands on USART1 (PA9/PA10, 115200, unverified).
+tools/sim.c: same commands on the PC (`make sim`).
+SPEED/GAIN1/GAIN0 are assumed wired to the MCU (PB12-14 are placeholders).
