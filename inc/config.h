@@ -1,0 +1,18 @@
+#ifndef CONFIG_H
+#define CONFIG_H
+/* Which load cells are read. Change LC_MODE to select. */
+#define LC_CH1_ONLY 1
+#define LC_CH2_ONLY 2
+#define LC_BOTH     3
+#ifndef LC_MODE
+#define LC_MODE LC_CH1_ONLY
+#endif
+
+/* Assumed values: adjust to your load cell */
+#define CAPACITY_G        5000
+#define DIVISION_G        1
+#define FILTER_LEN        8     /* moving average length, max 32 */
+#define STABLE_BAND_G     1     /* max spread inside the filter window */
+#define SETTLE_DISCARD    1     /* samples dropped after a channel switch */
+#define MODBUS_ADDR       1
+#endif

@@ -1,0 +1,68 @@
+#include <assert.h>
+#include <stdio.h>
+#include "modbus.h"
+
+/* Simulated ADS1232 */
+static int32_t level[2] = { 8000, -3000 };
+static int sel, clk, pulses, reads[2], out;
+static uint32_t word;
+static void m_sclk(int v)
+{
+    if (v && !clk) {
+        if (pulses == 0) word = (uint32_t)level[sel] & 0xFFFFFF;
+        out = pulses < 24 ? (word >> (23 - pulses)) & 1 : 1;
+        if (++pulses == 25) { pulses = 0; reads[sel]++; out = 0; }
+    }
+    clk = v;
+}
+static void m_pdwn(int v) { (void)v; }
+static void m_a0(int v) { sel = v; }
+static int  m_dout(void) { return out; }
+static void m_delay(uint32_t u) { (void)u; }
+static const ads1232_io_t io = { m_sclk, m_pdwn, m_a0, m_dout, m_delay };
+
+static void run(app_t *a, int n) { while (n--) app_poll(a); }
+
+static size_t req(app_t *a, uint8_t fn, uint16_t r, uint16_t v, uint8_t *tx)
+{
+    uint8_t q[8] = { 1, fn, r >> 8, r & 0xFF, v >> 8, v & 0xFF };
+    uint16_t c = modbus_crc(q, 6);
+    q[6] = c & 0xFF; q[7] = c >> 8;
+    return modbus_handle(a, q, 8, tx);
+}
+
+int main(void)
+{
+    app_t a; uint8_t tx[64];
+
+    for (int mode = LC_CH1_ONLY; mode <= LC_CH2_ONLY; mode++) {
+        int ch = mode - 1;
+        reads[0] = reads[1] = 0;
+        level[ch] = ch ? -3000 : 8000;
+        app_init(&a, &io, mode);
+        run(&a, 20);
+        assert(reads[ch] == 20 && reads[!ch] == 0);   /* other cell never read */
+        assert(scale_counts(&a.scale[ch]) == level[ch]); /* sign extension */
+        assert(scale_zero(&a.scale[ch]));
+        level[ch] += 500000;                           /* 500 g */
+        run(&a, FILTER_LEN);
+        assert(scale_calibrate(&a.scale[ch], 500));
+        assert(scale_net_g(&a.scale[ch]) == 500);
+        assert(scale_tare(&a.scale[ch]) && scale_net_g(&a.scale[ch]) == 0);
+        assert(a.scale[!ch].n == 0);
+    }
+
+    level[0] = 1111; level[1] = 2222;
+    app_init(&a, &io, LC_BOTH);
+    run(&a, 80);
+    assert(scale_counts(&a.scale[0]) == 1111 && scale_counts(&a.scale[1]) == 2222);
+
+    assert(req(&a, 6, 0, 1, tx) == 8 && a.mode == LC_CH1_ONLY);
+    run(&a, 20);
+    assert(req(&a, 3, 20, 1, tx) == 7 && tx[4] == 0);  /* CH2 disabled */
+    assert(req(&a, 3, 10, 1, tx) == 7 && (tx[4] & 3) == 3);
+    assert(req(&a, 6, 1, 11, tx) == 5 && tx[1] == 0x86); /* zero CH2 refused */
+
+    puts("all tests passed");
+    return 0;
+}

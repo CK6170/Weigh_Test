@@ -1,0 +1,43 @@
+#include "stm32f1xx_hal.h"
+#include "app.h"
+
+extern const ads1232_io_t board_io;
+void board_gpio_init(void);
+
+static app_t app;
+
+/* 64 MHz from the internal oscillator: needs no knowledge of the board crystal */
+static void clock_init(void)
+{
+    RCC_OscInitTypeDef osc = {0};
+    RCC_ClkInitTypeDef clk = {0};
+    osc.OscillatorType = RCC_OSCILLATORTYPE_HSI;
+    osc.HSIState = RCC_HSI_ON;
+    osc.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+    osc.PLL.PLLState = RCC_PLL_ON;
+    osc.PLL.PLLSource = RCC_PLLSOURCE_HSI_DIV2;
+    osc.PLL.PLLMUL = RCC_PLL_MUL16;
+    HAL_RCC_OscConfig(&osc);
+    clk.ClockType = RCC_CLOCKTYPE_SYSCLK | RCC_CLOCKTYPE_HCLK |
+                    RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2;
+    clk.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+    clk.AHBCLKDivider = RCC_SYSCLK_DIV1;
+    clk.APB1CLKDivider = RCC_HCLK_DIV2;
+    clk.APB2CLKDivider = RCC_HCLK_DIV1;
+    HAL_RCC_ClockConfig(&clk, FLASH_LATENCY_2);
+}
+
+void SysTick_Handler(void) { HAL_IncTick(); }
+
+int main(void)
+{
+    HAL_Init();
+    clock_init();
+#ifdef PINS_CONFIRMED
+    board_gpio_init();
+    app_init(&app, &board_io, LC_MODE);
+    for (;;) app_poll(&app);
+#else
+    for (;;) { }   /* drives no pins until the pin map is verified */
+#endif
+}
