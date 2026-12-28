@@ -40,9 +40,10 @@ static bool reg_write(app_t *a, uint16_t r, uint16_t v)
     if (r == 0) return app_set_mode(a, v);
     if (r == 1) {
         int ch = v >= 10, cmd = v % 10;
-        if (v > 12 || !app_channel_enabled(a, ch)) return false;
+        if (v > 13 || !app_channel_enabled(a, ch)) return false;
         if (cmd == 1) return scale_zero(&a->scale[ch]);
         if (cmd == 2) return scale_tare(&a->scale[ch]);
+        if (cmd == 3) return scale_rezero(&a->scale[ch]);
         return false;
     }
     if (r == 2 || r == 3)

@@ -15,6 +15,8 @@ static void m_sclk(int v)
         if (pulses == 0) {
             long c = 5000 + (long)load_g * 1700 * gain_now / 128 + rand() % 201 - 100;
             if (sel) c = -c;
+            if (c > 0x7FFFFF) c = 0x7FFFFF;       /* a real ADC clips, it does not wrap */
+            if (c < -0x800000) c = -0x800000;
             word = (uint32_t)c & 0xFFFFFF;
         }
         out_bit = pulses < 24 ? (word >> (23 - pulses)) & 1 : 1;

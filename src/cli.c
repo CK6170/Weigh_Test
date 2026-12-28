@@ -4,7 +4,8 @@
 #include "cli.h"
 
 static const char HELP[] =
-    "raw | w | zero [ch] | tare [ch] | cal <grams> [ch]\r\n"
+    "raw | w | z [ch] | tare [ch]\r\n"
+    "calibration: zero [ch], then cal <grams> [ch]\r\n"
     "gain 1|2|64|128 | rate 10|80 | mode 1|2|3 (3=both) | info\r\n";
 
 static void show(const app_t *a, int weight, char *out, size_t n)
@@ -45,7 +46,7 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
         snprintf(out, n, "gain=%d rate=%d mode=%d\r\n", a->gain, a->sps, a->mode);
         return;
     }
-    if (!strcmp(cmd, "zero") || !strcmp(cmd, "tare") || !strcmp(cmd, "cal")) {
+    if (!strcmp(cmd, "z") || !strcmp(cmd, "zero") || !strcmp(cmd, "tare") || !strcmp(cmd, "cal")) {
         const char *chs = cmd[0] == 'c' ? p2 : p1;
         /* default channel: CH2 in CH2-only mode, otherwise CH1 */
         int ch = !chs[0] ? (a->mode == LC_CH2_ONLY) :
@@ -54,10 +55,11 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
             snprintf(out, n, "ERR channel\r\n"); return;
         }
         scale_t *s = &a->scale[ch];
-        if (cmd[0] == 'z')      ok = scale_zero(s);
+        if (!strcmp(cmd, "z"))         ok = scale_rezero(s);
+        else if (!strcmp(cmd, "zero")) ok = scale_zero(s);
         else if (cmd[0] == 't') ok = scale_tare(s);
         else ok = has && v > 0 && v <= CAPACITY_G && scale_calibrate(s, (int32_t)v);
-        snprintf(out, n, ok ? "OK %s CH%d\r\n" : "ERR %s CH%d (unstable, bad value or no load)\r\n",
+        snprintf(out, n, ok ? "OK %s CH%d\r\n" : "ERR %s CH%d (unstable, out of range, bad value or no load)\r\n",
                  cmd, ch + 1);
         return;
     }

@@ -81,6 +81,12 @@ int main(void)
     cli_exec(&a, "cal 2000", out_s, sizeof out_s); assert(!strncmp(out_s, "OK", 2));
     cli_exec(&a, "w", out_s, sizeof out_s);     assert(strstr(out_s, "net=2000 g"));
     cli_exec(&a, "raw", out_s, sizeof out_s);   assert(strstr(out_s, "last=2001000"));
+    level[0] = 1000 + 50000; run(&a, 40);             /* 50 g drift */
+    cli_exec(&a, "z", out_s, sizeof out_s);     assert(!strncmp(out_s, "OK", 2));
+    assert(scale_net_g(&a.scale[0]) == 0 && a.scale[0].zero_counts == 1000);
+    level[0] = 1000 + 500000; run(&a, 40);            /* outside 2 % */
+    cli_exec(&a, "z", out_s, sizeof out_s);     assert(!strncmp(out_s, "ERR", 3));
+    assert(scale_net_g(&a.scale[0]) == 450);
     cli_exec(&a, "rate 10", out_s, sizeof out_s); assert(fast == 0 && a.scale[0].calibrated);
     cli_exec(&a, "gain 64", out_s, sizeof out_s); assert(g1 == 1 && g0 == 0 && !a.scale[0].calibrated);
     cli_exec(&a, "gain 5", out_s, sizeof out_s);  assert(!strncmp(out_s, "ERR", 3));

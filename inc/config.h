@@ -14,6 +14,7 @@
 #define ADC_GAIN          128   /* 1, 2, 64, 128 */
 #define ADC_SPS           80    /* 10 or 80 */
 #define FILTER_LEN        16    /* moving average length, max 32 */
+#define ZERO_RANGE_PCT    2     /* "z" limit: +/- % of capacity from calibration zero */
 #define STABLE_BAND_G     1     /* max spread inside the filter window */
 #define SETTLE_DISCARD    1     /* samples dropped after a channel switch */
 #define MODBUS_ADDR       1
