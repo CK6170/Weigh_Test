@@ -1,6 +1,11 @@
+/**
+ * @file  config.h
+ * Build-time settings. Rebuild after changing any value.
+ */
 #ifndef CONFIG_H
 #define CONFIG_H
 /* Which load cells are read. Change LC_MODE to select. */
+/* Channel modes. Single-channel modes never switch the ADC input. */
 #define LC_CH1_ONLY 1
 #define LC_CH2_ONLY 2
 #define LC_BOTH     3
@@ -9,6 +14,7 @@
 #endif
 
 /* Assumed values: adjust to your load cell */
+/* Weighing range (e = d) and ADC defaults. */
 #define CAPACITY_G        15000
 #define DIVISION_G        5
 #define ADC_GAIN          128   /* 1, 2, 64, 128 */

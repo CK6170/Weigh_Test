@@ -1,9 +1,23 @@
+/**
+ * @file  ads1232.h
+ * ADS1232 24-bit ADC driver interface (bit-banged two-wire serial).
+ * The driver never touches hardware directly: the caller supplies an
+ * ads1232_io_t, so the same code runs on the STM32 and on a PC.
+ */
 #ifndef ADS1232_H
 #define ADS1232_H
 #include <stdbool.h>
 #include <stdint.h>
 
 /* Hardware access is injected, so the driver also runs on a PC. */
+/**
+ * Board access functions. Levels are 0 or 1.
+ * sclk, pdwn, a0 : drive the ADC pins of the same name
+ * dout           : read DRDY/DOUT
+ * delay_us       : busy-wait for at least the given microseconds
+ * gain           : drive GAIN1, GAIN0 (00=1, 01=2, 10=64, 11=128)
+ * speed          : drive SPEED (0 = 10 SPS, 1 = 80 SPS)
+ */
 typedef struct {
     void (*sclk)(int level);
     void (*pdwn)(int level);

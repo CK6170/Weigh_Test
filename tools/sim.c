@@ -1,3 +1,8 @@
+/**
+ * @file  sim.c
+ * PC simulator: the real application and commands with a fake ADS1232.
+ * Extra commands: load <grams>, exit (or quit, q, Ctrl+D).
+ */
 /* PC simulator: the real app and commands with a fake ADS1232.
    Extra commands: load <grams>, exit (or quit, q, Ctrl+D) */
 #include <stdio.h>
@@ -5,9 +10,15 @@
 #include <string.h>
 #include "cli.h"
 
+/* Simulated platform load and ADC serial state. */
 static int load_g, gain_now = 128, sel, clk, pulses, fresh, out_bit;
 static uint32_t word;
 
+/**
+ * Fake SCLK. On each rising edge, present the next data bit. A new value is
+ * made at the first bit: offset + load * sensitivity + noise, clipped to
+ * 24 bits. CH2 is negated.
+ */
 static void m_sclk(int v)
 {
     if (v && !clk && !(pulses == 0 && !fresh)) {
@@ -24,6 +35,7 @@ static void m_sclk(int v)
     }
     clk = v;
 }
+/* With SCLK low this is a ready check: always ready. */
 static int  m_dout(void) { if (!clk) { fresh = 1; return 0; } return out_bit; }
 static void m_pin(int v) { (void)v; }
 static void m_a0(int v) { sel = v; }
@@ -31,6 +43,7 @@ static void m_delay(uint32_t u) { (void)u; }
 static void m_gain(int a, int b) { static const int t[] = {1, 2, 64, 128}; gain_now = t[a * 2 + b]; }
 static const ads1232_io_t io = { m_sclk, m_pin, m_a0, m_dout, m_delay, m_gain, m_pin };
 
+/* Read a line, run it, and take 100 samples before the next prompt. */
 int main(void)
 {
     app_t a; char line[64], out[256];

@@ -1,3 +1,8 @@
+/**
+ * @file  cli.c
+ * Command parser. Lines are "command [value] [channel]"; see HELP.
+ * It only builds the reply text, so the caller handles input and output.
+ */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,6 +14,10 @@ static const char HELP[] =
     "calibration: zero [ch], then cal <grams> [ch]\r\n"
     "gain 1|2|64|128 | rate 10|80 | mode 1|2|3 (3=both) | info\r\n";
 
+/**
+ * Format the reply for "raw" (weight = 0) or "w" (weight = 1), one line
+ * per enabled channel.
+ */
 static void show(const app_t *a, int weight, char *out, size_t n)
 {
     size_t used = 0;
@@ -32,12 +41,21 @@ static void show(const app_t *a, int weight, char *out, size_t n)
     }
 }
 
+/**
+ * Run one command line.
+ * @param a    application state
+ * @param line zero-terminated command, without CR/LF
+ * @param out  receives the reply
+ * @param n    size of out in bytes
+ */
 void cli_exec(app_t *a, const char *line, char *out, size_t n)
 {
     char cmd[8] = "", p1[12] = "", p2[4] = "";
+    /* Field widths prevent overflow of the small buffers. */
     sscanf(line, "%7s %11s %3s", cmd, p1, p2);
     char *end;
     long v = strtol(p1, &end, 10);
+    /* has: p1 is present and is a whole number. */
     int has = p1[0] && !*end;
     bool ok = false;
 
@@ -62,6 +80,7 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
         else    snprintf(out, n, "ERR tare CH%d\r\n", ch + 1);
         return;
     }
+    /* z, zero and cal share the channel selection. cal takes it as 2nd field. */
     if (!strcmp(cmd, "z") || !strcmp(cmd, "zero") || !strcmp(cmd, "cal")) {
         const char *chs = cmd[0] == 'c' ? p2 : p1;
         /* default channel: CH2 in CH2-only mode, otherwise CH1 */

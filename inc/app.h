@@ -1,8 +1,20 @@
+/**
+ * @file  app.h
+ * Application layer: owns the two scales and the ADC, and schedules channels.
+ */
 #ifndef APP_H
 #define APP_H
 #include "ads1232.h"
 #include "scale.h"
 
+/**
+ * Application state.
+ * io      : board access functions
+ * scale   : [0] = CH1, [1] = CH2
+ * discard : samples still to drop while the ADC filter settles
+ * gain    : 1, 2, 64 or 128
+ * sps     : 10 or 80
+ */
 typedef struct {
     const ads1232_io_t *io;
     scale_t scale[2];

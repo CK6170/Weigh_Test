@@ -1,3 +1,7 @@
+/**
+ * @file  cli.h
+ * Text command interface, used by the UART console and the PC simulator.
+ */
 #ifndef CLI_H
 #define CLI_H
 #include <stddef.h>

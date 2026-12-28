@@ -1,3 +1,8 @@
+/**
+ * @file  modbus.h
+ * Modbus RTU slave: function 03 (read) and 06 (write single register).
+ * Not yet connected to a serial port on the target.
+ */
 #ifndef MODBUS_H
 #define MODBUS_H
 #include <stddef.h>

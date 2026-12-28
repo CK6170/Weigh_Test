@@ -1,9 +1,19 @@
+/**
+ * @file  scale.h
+ * Weighing logic for one load cell: filter, stability, zero, tare and span
+ * calibration. Pure C with no hardware access. Weights are in grams.
+ */
 #ifndef SCALE_H
 #define SCALE_H
 #include <stdbool.h>
 #include <stdint.h>
 #include "config.h"
 
+/**
+ * State of one weighing channel. Held in RAM only: calibration, zero and
+ * tare are lost at power-off.
+ * buf, n, head : moving-average ring buffer, its fill level and write index
+ */
 typedef struct {
     int32_t buf[FILTER_LEN];
     int     n, head;

@@ -1,3 +1,8 @@
+/**
+ * @file  main.c
+ * Firmware entry point and main loop.
+ * Without PINS_CONFIRMED the firmware configures the clock and drives no pins.
+ */
 #include "stm32f1xx_hal.h"
 #include "app.h"
 #include "cli.h"
@@ -30,8 +35,10 @@ static void clock_init(void)
     HAL_RCC_ClockConfig(&clk, FLASH_LATENCY_2);
 }
 
+/* 1 ms tick used by HAL timeouts. */
 void SysTick_Handler(void) { HAL_IncTick(); }
 
+/* Initialise, then poll the ADC and the console forever. */
 int main(void)
 {
     HAL_Init();
@@ -40,6 +47,7 @@ int main(void)
     board_gpio_init();
     board_uart_init();
     app_init(&app, &board_io, LC_MODE);
+    /* Main loop. */
     for (;;) {
         app_poll(&app);
         board_uart_poll(&app);

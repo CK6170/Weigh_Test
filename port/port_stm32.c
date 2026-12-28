@@ -1,9 +1,15 @@
-/* STM32 HAL glue. Add to the CubeMX project.
-   ALL PINS ARE PLACEHOLDERS: replace after tracing the real board. */
+/**
+ * @file  port_stm32.c
+ * STM32F103 pin, delay and UART code (ST HAL).
+ *
+ * WARNING: the ADS1232 pins are PLACEHOLDERS and the UART pins are assumed.
+ * Verify them on the board before defining PINS_CONFIRMED.
+ */
 #include "stm32f1xx_hal.h"
 #include "cli.h"
 #include <string.h>
 
+/* ADS1232 data and control pins. */
 #define SCLK_PORT GPIOB
 #define SCLK_PIN  GPIO_PIN_0    /* TODO */
 #define DOUT_PORT GPIOB
@@ -13,6 +19,7 @@
 #define A0_PORT   GPIOB
 #define A0_PIN    GPIO_PIN_11   /* TODO */
 
+/* ADS1232 configuration pins. */
 #define SPEED_PORT GPIOB
 #define SPEED_PIN  GPIO_PIN_12  /* TODO */
 #define GAIN1_PORT GPIOB
@@ -20,6 +27,7 @@
 #define GAIN0_PORT GPIOB
 #define GAIN0_PIN  GPIO_PIN_14  /* TODO */
 
+/* Pin functions for ads1232_io_t, see ads1232.h. */
 static void gain(int g1, int g0)
 {
     HAL_GPIO_WritePin(GAIN1_PORT, GAIN1_PIN, g1 ? GPIO_PIN_SET : GPIO_PIN_RESET);
@@ -30,20 +38,16 @@ static void sclk(int v) { HAL_GPIO_WritePin(SCLK_PORT, SCLK_PIN, v ? GPIO_PIN_SE
 static void pdwn(int v) { HAL_GPIO_WritePin(PDWN_PORT, PDWN_PIN, v ? GPIO_PIN_SET : GPIO_PIN_RESET); }
 static void a0(int v)   { HAL_GPIO_WritePin(A0_PORT, A0_PIN, v ? GPIO_PIN_SET : GPIO_PIN_RESET); }
 static int  dout(void)  { return HAL_GPIO_ReadPin(DOUT_PORT, DOUT_PIN) == GPIO_PIN_SET; }
+/* Approximate busy-wait; check the SCLK timing on an oscilloscope. */
 static void delay_us(uint32_t us)
 {
     for (volatile uint32_t i = us * (SystemCoreClock / 4000000u); i; i--) { }
 }
 
+/* Order must match the members of ads1232_io_t. */
 const ads1232_io_t board_io = { sclk, pdwn, a0, dout, delay_us, gain, speed };
 
-/* In main.c, after MX_GPIO_Init():
-       static app_t app;
-       app_init(&app, &board_io, LC_MODE);
-       while (1) { app_poll(&app); }
-   UART/RS-485: collect a frame (idle-line interrupt), pass it to
-   modbus_handle(), set DE high, transmit, wait for TC, set DE low. */
-
+/* Configure the ADC pins. Only GPIOB is clocked here. */
 void board_gpio_init(void)
 {
     GPIO_InitTypeDef g = {0};
@@ -62,10 +66,12 @@ void board_gpio_init(void)
 }
 
 /* Text console on USART1: PA9 = TX, PA10 = RX, 115200 8N1 (verify on board) */
+/* rx is a ring buffer: the interrupt writes at rx_head, the main loop reads at rx_tail. */
 static UART_HandleTypeDef uart;
 static volatile uint8_t rx[128];
 static volatile uint32_t rx_head, rx_tail;
 
+/* Store one received byte. Bytes are dropped if the buffer is full. */
 void USART1_IRQHandler(void)
 {
     uint32_t sr = USART1->SR;
@@ -75,11 +81,16 @@ void USART1_IRQHandler(void)
     }
 }
 
+/**
+ * Send a string. Blocks until sent (about 87 us per character), so a long
+ * reply pauses ADC polling briefly.
+ */
 static void uart_send(const char *s)
 {
     HAL_UART_Transmit(&uart, (const uint8_t *)s, (uint16_t)strlen(s), 100);
 }
 
+/* Set up PA9/PA10, USART1 and the receive interrupt, then print a banner. */
 void board_uart_init(void)
 {
     __HAL_RCC_GPIOA_CLK_ENABLE();
@@ -103,6 +114,10 @@ void board_uart_init(void)
     uart_send("\r\nready, type help\r\n");
 }
 
+/**
+ * Echo received characters, handle backspace and run each completed line.
+ * Call from the main loop.
+ */
 void board_uart_poll(app_t *a)
 {
     static char line[32];

@@ -1,5 +1,10 @@
+/**
+ * @file  modbus.c
+ * Modbus RTU frame handling. The register map is in modbus.h.
+ */
 #include "modbus.h"
 
+/* CRC-16/Modbus (reflected polynomial 0xA001, initial value 0xFFFF). */
 uint16_t modbus_crc(const uint8_t *p, size_t n)
 {
     uint16_t c = 0xFFFF;
@@ -10,6 +15,7 @@ uint16_t modbus_crc(const uint8_t *p, size_t n)
     return c;
 }
 
+/* Append the CRC, low byte first. @return total frame length. */
 static size_t finish(uint8_t *tx, size_t n)
 {
     uint16_t c = modbus_crc(tx, n);
@@ -17,12 +23,17 @@ static size_t finish(uint8_t *tx, size_t n)
     return n + 2;
 }
 
+/**
+ * Build an exception reply.
+ * @param code 1 = bad function, 2 = bad address, 3 = bad value or refused
+ */
 static size_t fail(uint8_t *tx, uint8_t fn, uint8_t code)
 {
     tx[0] = MODBUS_ADDR; tx[1] = fn | 0x80; tx[2] = code;
     return finish(tx, 3);
 }
 
+/* @return value of holding register r, 0 if unused or channel disabled. */
 static uint16_t reg_read(const app_t *a, uint16_t r)
 {
     if (r == 0) return (uint16_t)a->mode;
@@ -35,6 +46,7 @@ static uint16_t reg_read(const app_t *a, uint16_t r)
     return off == 1 ? (uint16_t)((uint32_t)net >> 16) : (uint16_t)net;
 }
 
+/* @return false if the register or value is refused. */
 static bool reg_write(app_t *a, uint16_t r, uint16_t v)
 {
     if (r == 0) return app_set_mode(a, v);
@@ -51,6 +63,12 @@ static bool reg_write(app_t *a, uint16_t r, uint16_t v)
     return false;
 }
 
+/**
+ * Process one complete request frame.
+ * @param rx request, n its length (only 8-byte requests are supported)
+ * @param tx reply buffer, at least 64 bytes
+ * @return reply length, 0 = send nothing (other address or bad CRC)
+ */
 size_t modbus_handle(app_t *a, const uint8_t *rx, size_t n, uint8_t *tx)
 {
     if (n != 8 || rx[0] != MODBUS_ADDR) return 0;
