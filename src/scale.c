@@ -58,6 +58,7 @@ bool scale_zero(scale_t *s)
     s->zero_counts = scale_counts(s);
     s->zero_offset = 0;
     s->tare_g = 0;
+    s->preset_tare = false;
     return true;
 }
 
@@ -69,13 +70,24 @@ bool scale_rezero(scale_t *s)
     if (g > CAPACITY_G * ZERO_RANGE_PCT / 100.0f) return false;
     s->zero_offset = offset;
     s->tare_g = 0;
+    s->preset_tare = false;
     return true;
 }
 
 bool scale_tare(scale_t *s)
 {
-    if (!scale_stable(s) || scale_overload(s)) return false;
+    if (s->tare_g != 0) { s->tare_g = 0; s->preset_tare = false; return true; }
+    if (!scale_stable(s) || scale_overload(s) || scale_gross_g(s) < 0) return false;
     s->tare_g = scale_gross_g(s);
+    s->preset_tare = false;
+    return true;
+}
+
+bool scale_preset_tare(scale_t *s, int32_t g)
+{
+    if (g < 0 || g > CAPACITY_G || (g && !s->calibrated)) return false;
+    s->tare_g = (g + DIVISION_G / 2) / DIVISION_G * DIVISION_G;
+    s->preset_tare = s->tare_g != 0;
     return true;
 }
 

@@ -1,5 +1,5 @@
 /* PC simulator: the real app and commands with a fake ADS1232.
-   Extra commands: load <grams>, quit */
+   Extra commands: load <grams>, exit (or quit, q, Ctrl+D) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,7 +13,7 @@ static void m_sclk(int v)
     if (v && !clk && !(pulses == 0 && !fresh)) {
         fresh = 0;
         if (pulses == 0) {
-            long c = 5000 + (long)load_g * 1700 * gain_now / 128 + rand() % 201 - 100;
+            long c = 5000 + (long)load_g * (5000000L / CAPACITY_G) * gain_now / 128 + rand() % 201 - 100;
             if (sel) c = -c;
             if (c > 0x7FFFFF) c = 0x7FFFFF;       /* a real ADC clips, it does not wrap */
             if (c < -0x800000) c = -0x800000;
@@ -35,12 +35,13 @@ int main(void)
 {
     app_t a; char line[64], out[256];
     app_init(&a, &io, LC_MODE);
-    puts("simulator: type help, load <grams>, quit");
+    puts("simulator: type help, load <grams>, exit");
     for (;;) {
         for (int i = 0; i < 100; i++) app_poll(&a);
         printf("> "); fflush(stdout);
-        if (!fgets(line, sizeof line, stdin) || !strncmp(line, "quit", 4)) return 0;
+        if (!fgets(line, sizeof line, stdin)) return 0;
         line[strcspn(line, "\r\n")] = 0;
+        if (!strcmp(line, "exit") || !strcmp(line, "quit") || !strcmp(line, "q")) return 0;
         if (sscanf(line, "load %d", &load_g) == 1) continue;
         cli_exec(&a, line, out, sizeof out);
         fputs(out, stdout);

@@ -11,6 +11,7 @@ typedef struct {
     float   counts_per_g;    /* from span calibration */
     int32_t zero_offset;     /* operating zero, relative to zero_counts */
     int32_t tare_g;
+    bool    preset_tare;     /* tare was typed in, not weighed */
     int32_t last_raw;        /* latest unfiltered sample */
     bool    calibrated;
 } scale_t;
@@ -25,6 +26,7 @@ int32_t scale_gross_g(const scale_t *s);
 int32_t scale_net_g(const scale_t *s);
 bool    scale_zero(scale_t *s);                      /* needs stable */
 bool    scale_rezero(scale_t *s);                    /* operating zero */
-bool    scale_tare(scale_t *s);                      /* needs stable */
+bool    scale_tare(scale_t *s);                      /* toggles: clears an active tare */
+bool    scale_preset_tare(scale_t *s, int32_t g);    /* 0 clears */
 bool    scale_calibrate(scale_t *s, int32_t known_g);/* needs stable */
 #endif
