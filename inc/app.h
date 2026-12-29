@@ -31,6 +31,13 @@ typedef enum {
     INITIAL_ZERO_OUT_OF_RANGE
 } initial_zero_state_t;
 
+typedef enum {
+    CLI_STREAM_OFF,
+    CLI_STREAM_B,
+    CLI_STREAM_W,
+    CLI_STREAM_BOTH
+} cli_stream_mode_t;
+
 typedef struct {
     const ads1232_io_t *io;
     scale_t scale[2];
@@ -43,6 +50,8 @@ typedef struct {
     uint32_t last_ms;    /* time of the last conversion */
     bool adc_cal;   /* run ADC offset calibration on a settled sample */
     initial_zero_state_t initial_zero;
+    cli_stream_mode_t stream_mode;
+    uint32_t stream_last_ms;
 } app_t;
 
 void app_init(app_t *a, const ads1232_io_t *io, int channel);  /* 1 or 2 */

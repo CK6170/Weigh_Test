@@ -91,6 +91,35 @@ int main(void)
     assert(cmd("cal 2000", "ok"));
     assert(cmd("w", "net=2000 g"));
     assert(cmd("b", "last=2001000"));
+    {
+        char report[512], raw[128], weight[256], both[512];
+        cli_exec(&a, "b", raw, sizeof raw);
+        cli_exec(&a, "w", weight, sizeof weight);
+        snprintf(both, sizeof both, "%s%s", raw, weight);
+        uint32_t saved_now = now;
+        assert(cmd("stream b", "ok stream b"));
+        now += 249; assert(!cli_stream_poll(&a, report, sizeof report));
+        now++; assert(cli_stream_poll(&a, report, sizeof report));
+        assert(!strcmp(report, raw));
+        assert(cmd("stream w", "ok stream w"));
+        now += 250; assert(cli_stream_poll(&a, report, sizeof report));
+        assert(!strcmp(report, weight));
+        assert(cmd("stream both", "ok stream both"));
+        now += 250; assert(cli_stream_poll(&a, report, sizeof report));
+        assert(!strcmp(report, both));
+        now += 1000; assert(cli_stream_poll(&a, report, sizeof report));
+        assert(!cli_stream_poll(&a, report, sizeof report));
+        assert(cmd("stream b extra", "err") && a.stream_mode == CLI_STREAM_BOTH);
+        assert(cmd("stream", "err") && a.stream_mode == CLI_STREAM_BOTH);
+        assert(cmd("stream invalid", "err") && a.stream_mode == CLI_STREAM_BOTH);
+        now = UINT32_MAX - 100u;
+        assert(cmd("stream b", "ok stream b"));
+        now += 249; assert(!cli_stream_poll(&a, report, sizeof report));
+        now++; assert(cli_stream_poll(&a, report, sizeof report));
+        assert(cmd("stream off", "ok stream off"));
+        now += 250; assert(!cli_stream_poll(&a, report, sizeof report));
+        now = saved_now;
+    }
     level[0] = 1000 + 50000; run();                   /* 50 g drift */
     assert(cmd("z", "ok") && cmd("w", "net=0 g"));
     level[0] = 1000 + 500000; run();                  /* outside 2 % */
@@ -283,6 +312,13 @@ int main(void)
         level[0] = 2001000; run(); assert(cmd("cal 2000", "ok") && !a.adc_fault);
         adc_state = fault; run(); run();
         assert(a.adc_fault && cmd("w", "adc error") && cmd("info", "adc=error") && cmd("z", "err"));
+        {
+            char report[128];
+            assert(cmd("stream w", "ok stream w"));
+            now += CLI_STREAM_INTERVAL_MS;
+            assert(cli_stream_poll(&a, report, sizeof report) && strstr(report, "adc error"));
+            assert(cmd("stream off", "ok stream off"));
+        }
         adc_state = 0; run();
         assert(!a.adc_fault && cmd("w", "net=2000 g"));
     }

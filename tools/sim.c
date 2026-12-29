@@ -5,9 +5,14 @@
  */
 /* PC simulator: the real app and commands with a fake ADS1232.
    Extra commands: load <grams>, exit (or quit, q, Ctrl+D) */
+#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 #include "cli.h"
 #include "storage.h"
 
@@ -71,9 +76,38 @@ static bool f_erase(int p) { memset(flash[p], 0xFF, STORAGE_PAGE_SIZE); return k
 static bool f_write(int p, const void *src, size_t n) { memcpy(flash[p], src, n); return keep(); }
 static const storage_io_t store = { f_read, f_erase, f_write };
 
+static uint32_t wall_ms(void)
+{
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC, &t) != 0) {
+        perror("clock_gettime");
+        exit(EXIT_FAILURE);
+    }
+    return (uint32_t)((uint64_t)t.tv_sec * 1000u + (uint32_t)t.tv_nsec / 1000000u);
+}
+
+static bool command(app_t *a, char *line, char *out, size_t n)
+{
+    if (!strcmp(line, "exit") || !strcmp(line, "quit") || !strcmp(line, "q")) return false;
+    if (sscanf(line, "load %d", &load_g) == 1) return true;
+    if (!strcmp(line, "adc off")) { adc_state = 1; return true; }
+    if (!strcmp(line, "adc low")) { adc_state = 2; return true; }
+    if (!strcmp(line, "adc on"))  { adc_state = 0; return true; }
+    cli_exec(a, line, out, n);
+    fputs(out, stdout);
+    return true;
+}
+
 int main(void)
 {
     app_t a; char line[64], out[768];
+    size_t line_len = 0;
+    bool line_overflow = false;
+    uint32_t wall = 0, last_sample = 0;
+    if (setvbuf(stdin, NULL, _IONBF, 0) != 0) {
+        fputs("err configuring input\n", stderr);
+        return EXIT_FAILURE;
+    }
     app_init(&a, &io, LC_CHANNEL);
     memset(flash, 0xFF, sizeof flash);
     FILE *fp = fopen(FLASH_FILE, "rb");
@@ -84,16 +118,68 @@ int main(void)
     puts(storage_start(&a, &store) ? "saved settings loaded" : "no saved settings, using defaults");
     puts("simulator: type help, load <grams>, adc off|low|on, exit");
     for (;;) {
-        for (int i = 0; i < 400; i++) { sim_ms += 12; app_poll(&a); }
-        printf("> "); fflush(stdout);
-        if (!fgets(line, sizeof line, stdin)) return 0;
-        line[strcspn(line, "\r\n")] = 0;
-        if (!strcmp(line, "exit") || !strcmp(line, "quit") || !strcmp(line, "q")) return 0;
-        if (sscanf(line, "load %d", &load_g) == 1) continue;
-        if (!strcmp(line, "adc off")) { adc_state = 1; continue; }
-        if (!strcmp(line, "adc low")) { adc_state = 2; continue; }
-        if (!strcmp(line, "adc on"))  { adc_state = 0; continue; }
-        cli_exec(&a, line, out, sizeof out);
-        fputs(out, stdout);
+        if (a.stream_mode == CLI_STREAM_OFF) {
+            for (int i = 0; i < 400; i++) { sim_ms += 12; app_poll(&a); }
+            printf("> "); fflush(stdout);
+            if (!fgets(line, sizeof line, stdin)) return 0;
+            line[strcspn(line, "\r\n")] = 0;
+            if (!command(&a, line, out, sizeof out)) return 0;
+            if (a.stream_mode != CLI_STREAM_OFF) {
+                wall = wall_ms();
+                last_sample = sim_ms;
+                line_len = 0;
+                line_overflow = false;
+                fflush(stdout);
+            }
+            continue;
+        }
+
+        uint32_t now = wall_ms();
+        sim_ms += now - wall;
+        wall = now;
+        if (sim_ms - last_sample >= (uint32_t)(1000 / a.sps)) {
+            last_sample = sim_ms;
+            app_poll(&a);
+        }
+        if (cli_stream_poll(&a, out, sizeof out)) {
+            fputs(out, stdout);
+            fflush(stdout);
+        }
+        struct pollfd input = { STDIN_FILENO, POLLIN, 0 };
+        int ready = poll(&input, 1, 10);
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            perror("poll");
+            return EXIT_FAILURE;
+        }
+        if (input.revents & (POLLERR | POLLNVAL)) {
+            fputs("err reading input\n", stderr);
+            return EXIT_FAILURE;
+        }
+        if (input.revents & (POLLIN | POLLHUP)) {
+            char c;
+            ssize_t count = read(STDIN_FILENO, &c, 1);
+            if (count < 0) {
+                if (errno == EINTR) continue;
+                perror("read");
+                return EXIT_FAILURE;
+            }
+            if (!count) return 0;
+            if (c == '\n') {
+                if (line_len && line[line_len - 1] == '\r') line_len--;
+                if (line_overflow) fputs("err, command too long\n", stdout);
+                else if (line_len) {
+                    line[line_len] = 0;
+                    if (!command(&a, line, out, sizeof out)) return 0;
+                }
+                line_len = 0;
+                line_overflow = false;
+                fflush(stdout);
+            } else if (line_len < sizeof line - 1) {
+                line[line_len++] = c;
+            } else {
+                line_overflow = true;
+            }
+        }
     }
 }

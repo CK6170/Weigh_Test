@@ -99,6 +99,8 @@ void app_init(app_t *a, const ads1232_io_t *io, int channel)
     a->store = NULL;
     a->ch = 0;
     a->initial_zero = INITIAL_ZERO_NONE;
+    a->stream_mode = CLI_STREAM_OFF;
+    a->stream_last_ms = 0;
     a->adc_fault = false;
     a->taps = FILTER_TAPS;
     a->stages = FILTER_STAGES;

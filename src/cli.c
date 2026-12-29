@@ -15,6 +15,7 @@ static const char HELP[] =
     "calibration: zero, then cal <grams> (saved automatically)\r\n"
     "save | defaults yes | x (eeprom) | n (eeprom hex)\r\n"
     "ch 1|2 | gain 1|2|64|128 | rate 10|80 | info\r\n"
+    "stream b|w|both|off (every 250 ms)\r\n"
     "filter 0..4 (0=3x4 1=4x3 2=6x2 3=4x4 4=8x4) | filter <taps> <stages>\r\n";
 
 /* Format the reply for "b" (weight = 0) or "w" (weight = 1). */
@@ -47,6 +48,22 @@ static void show(const app_t *a, int weight, char *out, size_t n)
                  " initial zero out of range" : "");
 }
 
+bool cli_stream_poll(app_t *a, char *out, size_t n)
+{
+    uint32_t now = a->io->millis();
+    if (a->stream_mode == CLI_STREAM_OFF || now - a->stream_last_ms < CLI_STREAM_INTERVAL_MS)
+        return false;
+    a->stream_last_ms = now;
+    out[0] = 0;
+    if (a->stream_mode == CLI_STREAM_B || a->stream_mode == CLI_STREAM_BOTH)
+        show(a, 0, out, n);
+    if (a->stream_mode == CLI_STREAM_W || a->stream_mode == CLI_STREAM_BOTH) {
+        size_t used = strlen(out);
+        show(a, 1, out + used, n - used);
+    }
+    return true;
+}
+
 /**
  * Run one command line.
  * @param a    application state
@@ -70,6 +87,23 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
     if (!strcmp(cmd, "n"))    { storage_hex(a, out, n); return; }
     if (!strcmp(cmd, "w"))    { show(a, 1, out, n); return; }
     if (!strcmp(cmd, "help")) { snprintf(out, n, "%s", HELP); return; }
+    if (!strcmp(cmd, "stream")) {
+        cli_stream_mode_t mode = CLI_STREAM_OFF;
+        bool valid = !p2[0];
+        if (!strcmp(p1, "b")) mode = CLI_STREAM_B;
+        else if (!strcmp(p1, "w")) mode = CLI_STREAM_W;
+        else if (!strcmp(p1, "both")) mode = CLI_STREAM_BOTH;
+        else if (!strcmp(p1, "off")) mode = CLI_STREAM_OFF;
+        else valid = false;
+        if (!valid) {
+            snprintf(out, n, "err, type: stream b|w|both|off\r\n");
+            return;
+        }
+        a->stream_mode = mode;
+        a->stream_last_ms = a->io->millis();
+        snprintf(out, n, "ok stream %s\r\n", p1);
+        return;
+    }
     if (!strcmp(cmd, "info")) {
         char name[24];
         app_filter_name(a->taps, a->stages, name, sizeof name);

@@ -25,7 +25,8 @@ timing and safety require verification on the actual hardware.
 
 ## PC tests and simulator
 
-Install a C11-capable GCC and Make, then run:
+Install a C11-capable GCC and Make, then run the POSIX simulator and tests
+on Linux, WSL or another POSIX system:
 
 ```sh
 make test
@@ -89,6 +90,8 @@ plain text, not Modbus.
 | `ch 1`, `ch 2` | Select the input channel. |
 | `gain 1\|2\|64\|128` | Set ADC gain; changing gain clears calibration. |
 | `rate 10\|80` | Set ADC samples per second. |
+| `stream b\|w\|both` | Report counts, weight, or both every 250 ms. |
+| `stream off` | Stop continuous reporting. |
 | `filter 0..4`, `filter <taps> <stages>` | Select a preset or custom moving-average filter. |
 | `info`, `help` | Show settings or command help. |
 | `save` | Save settings and calibration. |
@@ -99,6 +102,8 @@ The defaults are 15 kg capacity, 5 g division, gain 128, 80 samples/s and a
 four-stage, three-tap filter. Adjust [inc/config.h](inc/config.h) and rebuild
 as needed. Channel selection is available through the console; the firmware
 does not enforce a fixed single-channel configuration.
+Streaming sends unsolicited reports over the shared RS-485 bus; enable it only
+when the other connected devices permit it. It stops on reset.
 
 ## Zero and storage behavior
 

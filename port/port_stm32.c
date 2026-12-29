@@ -79,6 +79,9 @@ void board_gpio_init(void)
 static UART_HandleTypeDef uart;
 static volatile uint8_t rx[128];
 static volatile uint32_t rx_head, rx_tail;
+static char stream_out[256];
+static size_t stream_len, stream_pos;
+static uint32_t stream_started_ms;
 
 /* Store one received byte. Bytes are dropped if the buffer is full. */
 void USART1_IRQHandler(void)
@@ -99,6 +102,27 @@ static void uart_send(const char *s)
     HAL_GPIO_WritePin(DE_PORT, DE_PIN, GPIO_PIN_SET);
     HAL_UART_Transmit(&uart, (const uint8_t *)s, (uint16_t)strlen(s), 100);
     HAL_GPIO_WritePin(DE_PORT, DE_PIN, GPIO_PIN_RESET);
+}
+
+/* Send periodic reports incrementally so ADC polling continues between bytes. */
+static bool uart_stream_busy(app_t *a)
+{
+    if (!stream_len) return false;
+    if (stream_pos < stream_len && (uart.Instance->SR & USART_SR_TXE))
+        uart.Instance->DR = (uint8_t)stream_out[stream_pos++];
+    if (stream_pos == stream_len && (uart.Instance->SR & USART_SR_TC)) {
+        HAL_GPIO_WritePin(DE_PORT, DE_PIN, GPIO_PIN_RESET);
+        stream_len = 0;
+        return false;
+    }
+    if (HAL_GetTick() - stream_started_ms >= 100u) {
+        HAL_GPIO_WritePin(DE_PORT, DE_PIN, GPIO_PIN_RESET);
+        stream_len = 0;
+        a->stream_mode = CLI_STREAM_OFF;
+        uart_send("err stream transmit timeout\r\n");
+        return false;
+    }
+    return true;
 }
 
 /* Set up PA9/PA10, USART1 and the receive interrupt, then print a banner. */
@@ -137,6 +161,7 @@ void board_uart_poll(app_t *a)
     static char line[32];
     static unsigned len;
     static char out[768];
+    if (uart_stream_busy(a)) return;
     while (rx_tail != rx_head) {
         char c = (char)rx[rx_tail++ % sizeof rx];
         if (c == '\r' || c == '\n') {
@@ -149,6 +174,12 @@ void board_uart_poll(app_t *a)
         } else if (c >= ' ' && c < 127 && len < sizeof line - 1) {
             line[len++] = c;
         }
+    }
+    if (cli_stream_poll(a, stream_out, sizeof stream_out)) {
+        stream_len = strlen(stream_out);
+        stream_pos = 0;
+        stream_started_ms = HAL_GetTick();
+        HAL_GPIO_WritePin(DE_PORT, DE_PIN, GPIO_PIN_SET);
     }
 }
 
