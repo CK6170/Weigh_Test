@@ -73,6 +73,7 @@ bool storage_start(app_t *a, const storage_io_t *io)
         a->scale[i].counts_per_g = k;
         a->scale[i].calibrated = true;
     }
+    if (a->scale[a->ch].calibrated) a->initial_zero = INITIAL_ZERO_PENDING;
     return true;
 }
 

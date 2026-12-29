@@ -142,8 +142,16 @@ int main(void)
     app_init(&a, &io, 2);
     assert(storage_start(&a, &store));
     assert(a.ch == 0 && a.sps == 10 && a.taps == 8 && a.stages == 4 && a.gain == 128);
+    assert(a.initial_zero == INITIAL_ZERO_PENDING);
+    for (int i = 0; i < 15; i++) { now += 12; app_poll(&a); }
+    assert(cmd("w", "INITIAL ZERO PENDING"));
     run();
-    assert(cmd("w", "net=2000 g"));
+    assert(a.initial_zero == INITIAL_ZERO_DONE);
+    assert(cmd("w", "net=0 g") && strstr(reply, "CENTER ZERO"));
+    assert(app_set_filter(&a, 8, 4));
+    now += 12; app_poll(&a);
+    assert(cmd("w", "filter settling"));
+    run();
 
     /* an interrupted save keeps the previous record */
     fail_write = 1;
@@ -178,6 +186,88 @@ int main(void)
         for (int k = 0; k < 200; k++) scale_push(&f, -0x800000);
         assert(scale_counts(&f) == -0x800000);
     }
+
+    /* Initial zero limits use signed weight, including reversed wiring. */
+    for (int sign = -1; sign <= 1; sign += 2) {
+        static const int counts[] = { -750001, -750000, 2250000, 2250001 };
+        for (int i = 0; i < 4; i++) {
+            scale_init(&f);
+            assert(scale_set_filter(&f, 1, 1));
+            f.calibrated = true;
+            f.counts_per_g = (float)(sign * 1000);
+            for (int j = 0; j < STABLE_LEN; j++) scale_push(&f, sign * counts[i]);
+            assert(scale_initial_zero(&f) == (i == 1 || i == 2));
+            assert(f.zero_offset == ((i == 1 || i == 2) ? sign * counts[i] : 0));
+        }
+    }
+
+    /* Center is based on unrounded gross weight; tracking is rate limited. */
+    scale_init(&f);
+    assert(scale_set_filter(&f, 1, 1));
+    f.calibrated = true;
+    f.counts_per_g = 1000.0f;
+    for (int i = 0; i < STABLE_LEN; i++) scale_push(&f, 1250);
+    assert(scale_center_zero(&f));
+    scale_push(&f, 1251);
+    assert(!scale_center_zero(&f));
+    scale_track_zero(&f, 1000);
+    scale_track_zero(&f, 1100);
+    assert(f.zero_offset == 250);
+    f.tare_g = 5;
+    scale_track_zero(&f, 1200);
+    assert(f.zero_offset == 250);
+    f.tare_g = 0;
+    scale_track_zero(&f, 2200);
+    assert(f.zero_offset == 250);
+
+    /* Tracking never crosses the operating-zero bound, in either direction. */
+    for (int sign = -1; sign <= 1; sign += 2) {
+        scale_init(&f);
+        assert(scale_set_filter(&f, 1, 1));
+        f.calibrated = true;
+        f.counts_per_g = (float)(sign * 1000);
+        f.zero_offset = sign * 299900;
+        for (int i = 0; i < STABLE_LEN; i++) scale_push(&f, sign * 300500);
+        scale_track_zero(&f, 1000);
+        scale_track_zero(&f, 2000);
+        assert(f.zero_offset == sign * 300000);
+        scale_track_zero(&f, 3000);
+        assert(f.zero_offset == sign * 300000);
+    }
+
+    /* Fractional count credit preserves the rate limit at low sensitivity. */
+    scale_init(&f);
+    assert(scale_set_filter(&f, 1, 1));
+    f.calibrated = true;
+    f.counts_per_g = 1.0f;
+    for (int i = 0; i < STABLE_LEN; i++) scale_push(&f, 2);
+    scale_track_zero(&f, 1000);
+    for (int i = 1; i <= 3; i++) scale_track_zero(&f, 1000 + (uint32_t)i * 100);
+    assert(f.zero_offset == 0);
+    scale_track_zero(&f, 1400);
+    assert(f.zero_offset == 1);
+    for (int i = 0; i < STABLE_LEN; i++) scale_push(&f, 4);
+    scale_track_zero(&f, 1500);     /* outside the 0.5-division tracking band */
+    scale_track_zero(&f, 2500);
+    assert(f.zero_offset == 1);
+
+    /* Startup zero is decided once; an out-of-range load stays visible. */
+    app_init(&a, &io, 1);
+    level[0] = 1000; run(); assert(cmd("zero", "OK"));
+    level[0] = 2001000; run(); assert(cmd("cal 2000", "OK"));
+    memset(flash, 0xFF, sizeof flash);
+    a.store = &store;
+    assert(storage_save(&a));
+    app_init(&a, &io, 1);
+    assert(storage_start(&a, &store));
+    level[0] = -0x800000; run();
+    assert(a.initial_zero == INITIAL_ZERO_PENDING && cmd("w", "ADC SATURATED"));
+    level[0] = 2252000; run();
+    assert(a.initial_zero == INITIAL_ZERO_OUT_OF_RANGE);
+    assert(cmd("w", "net=2250 g") && strstr(reply, "INITIAL ZERO OUT OF RANGE"));
+    level[0] = 101000; run();
+    assert(a.initial_zero == INITIAL_ZERO_OUT_OF_RANGE && a.scale[0].zero_offset == 0);
+    assert(cmd("z", "OK") && a.initial_zero == INITIAL_ZERO_NONE);
 
     /* ADC faults: silent, stuck low, and recovery */
     for (int fault = 1; fault <= 2; fault++) {

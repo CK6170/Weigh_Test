@@ -26,4 +26,7 @@
 #define STABLE_LEN        16    /* filtered outputs checked for stability */
 #define ZERO_RANGE_PCT    2     /* "z" limit: +/- % of capacity from calibration zero */
 #define STABLE_BAND_G     DIVISION_G     /* max spread inside the filter window */
+/* Initial zero is relative to calibration zero; tracking stays within ZERO_RANGE_PCT. */
+#define INITIAL_ZERO_MIN_PCT (-5)
+#define INITIAL_ZERO_MAX_PCT 15
 #endif

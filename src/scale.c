@@ -19,6 +19,12 @@ static int shift_for(int taps)
     return -1;
 }
 
+static void reset_tracking(scale_t *s)
+{
+    s->track_credit = 0.0f;
+    s->track_direction = 0;
+}
+
 /* Clear all state. The scale is uncalibrated afterwards. */
 void scale_init(scale_t *s)
 {
@@ -34,6 +40,7 @@ void scale_flush(scale_t *s)
 {
     memset(s->stage, 0, sizeof s->stage);
     s->n = s->hist_n = s->hist_head = 0;
+    reset_tracking(s);
 }
 
 bool scale_set_filter(scale_t *s, int taps, int stages)
@@ -106,6 +113,13 @@ bool scale_stable(const scale_t *s)
     return (float)(hi - lo) <= fabsf(s->counts_per_g) * STABLE_BAND_G;
 }
 
+bool scale_center_zero(const scale_t *s)
+{
+    if (!s->calibrated || !scale_stable(s) || scale_saturated(s)) return false;
+    float counts = (float)(scale_counts(s) - s->zero_counts - s->zero_offset);
+    return fabsf(counts) <= fabsf(s->counts_per_g) * DIVISION_G / 4.0f;
+}
+
 /* @return weight above zero, rounded to the division. */
 int32_t scale_gross_g(const scale_t *s)
 {
@@ -130,6 +144,7 @@ bool scale_overload(const scale_t *s)
 bool scale_zero(scale_t *s)
 {
     if (!scale_stable(s)) return false;
+    reset_tracking(s);
     s->zero_counts = scale_counts(s);
     s->zero_offset = 0;
     s->tare_g = 0;
@@ -149,10 +164,57 @@ bool scale_rezero(scale_t *s)
     int32_t offset = scale_counts(s) - s->zero_counts;
     float g = fabsf((float)offset / s->counts_per_g);
     if (g > CAPACITY_G * ZERO_RANGE_PCT / 100.0f) return false;
+    reset_tracking(s);
     s->zero_offset = offset;
     s->tare_g = 0;
     s->preset_tare = false;
     return true;
+}
+
+/* Startup zero is relative to calibration zero, not the operating offset. */
+bool scale_initial_zero(scale_t *s)
+{
+    if (!s->calibrated || !scale_stable(s) || scale_saturated(s)) return false;
+    int32_t offset = scale_counts(s) - s->zero_counts;
+    float g = (float)offset / s->counts_per_g;
+    if (g < CAPACITY_G * INITIAL_ZERO_MIN_PCT / 100.0f ||
+        g > CAPACITY_G * INITIAL_ZERO_MAX_PCT / 100.0f) return false;
+    reset_tracking(s);
+    s->zero_offset = offset;
+    return true;
+}
+
+void scale_track_zero(scale_t *s, uint32_t now_ms)
+{
+    int32_t offset = scale_counts(s) - s->zero_counts;
+    int32_t error = offset - s->zero_offset;
+    float k = fabsf(s->counts_per_g);
+    float limit = k * CAPACITY_G * ZERO_RANGE_PCT / 100.0f;
+    if (!s->calibrated || s->tare_g || !scale_stable(s) || scale_saturated(s) ||
+        fabsf((float)error) > k * DIVISION_G / 2.0f ||
+        fabsf((float)s->zero_offset) > limit || !error) {
+        reset_tracking(s);
+        return;
+    }
+
+    int direction = error > 0 ? 1 : -1;
+    if (s->track_direction != direction || now_ms - s->track_ms > ADC_TIMEOUT_MS) {
+        reset_tracking(s);
+        s->track_direction = direction;
+        s->track_ms = now_ms;
+        return;
+    }
+
+    uint32_t elapsed = now_ms - s->track_ms;
+    s->track_ms = now_ms;
+    s->track_credit += (float)elapsed * (k * DIVISION_G / 2000.0f);
+    float remaining = fabsf((float)error);
+    float bound = limit - (float)direction * (float)s->zero_offset;
+    float allowed = fminf(s->track_credit, fminf(remaining, bound));
+    int32_t step = (int32_t)allowed;
+    s->zero_offset += direction * step;
+    s->track_credit -= (float)step;
+    if (step == (int32_t)remaining || bound < 1.0f) reset_tracking(s);
 }
 
 /**
@@ -162,8 +224,9 @@ bool scale_rezero(scale_t *s)
  */
 bool scale_tare(scale_t *s)
 {
-    if (s->tare_g != 0) { s->tare_g = 0; s->preset_tare = false; return true; }
+    if (s->tare_g != 0) { reset_tracking(s); s->tare_g = 0; s->preset_tare = false; return true; }
     if (!scale_stable(s) || scale_overload(s) || scale_gross_g(s) < 0) return false;
+    reset_tracking(s);
     s->tare_g = scale_gross_g(s);
     s->preset_tare = false;
     return true;
@@ -177,6 +240,7 @@ bool scale_tare(scale_t *s)
 bool scale_preset_tare(scale_t *s, int32_t g)
 {
     if (g < 0 || g > CAPACITY_G || (g && !s->calibrated)) return false;
+    reset_tracking(s);
     s->tare_g = (g + DIVISION_G / 2) / DIVISION_G * DIVISION_G;
     s->preset_tare = s->tare_g != 0;
     return true;
@@ -195,6 +259,7 @@ bool scale_calibrate(scale_t *s, int32_t known_g)
     if (scale_saturated(s)) return false;
     int32_t d = scale_counts(s) - s->zero_counts;
     if (d > -1000 && d < 1000) return false;     /* no real load */
+    reset_tracking(s);
     s->counts_per_g = (float)d / (float)known_g; /* sign handles reversed wiring */
     s->calibrated = true;
     s->zero_offset = 0;

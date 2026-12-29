@@ -24,6 +24,13 @@ void app_filter_name(int taps, int stages, char *out, size_t n);
 
 typedef struct storage_io storage_io_t;   /* defined in storage.h */
 
+typedef enum {
+    INITIAL_ZERO_NONE,
+    INITIAL_ZERO_PENDING,
+    INITIAL_ZERO_DONE,
+    INITIAL_ZERO_OUT_OF_RANGE
+} initial_zero_state_t;
+
 typedef struct {
     const ads1232_io_t *io;
     scale_t scale[2];
@@ -35,6 +42,7 @@ typedef struct {
     bool adc_fault;      /* no data, or DOUT stuck low */
     uint32_t last_ms;    /* time of the last conversion */
     bool adc_cal;   /* run ADC offset calibration on a settled sample */
+    initial_zero_state_t initial_zero;
 } app_t;
 
 void app_init(app_t *a, const ads1232_io_t *io, int channel);  /* 1 or 2 */

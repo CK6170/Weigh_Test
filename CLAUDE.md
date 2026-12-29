@@ -38,6 +38,19 @@ DE pin PA8 is a placeholder.
 src/storage.c: record with CRC in two alternating 1 KB pages at 0x0800F800.
 Bump VERSION when the record changes. Never write flash in the main loop.
 
+## Zero behavior
+After restoring calibration, the selected channel waits for a stable, unsaturated
+reading and attempts initial zero once, from -5% to +15% of capacity relative to
+calibration zero. Outside that range, it retains calibration zero and reports
+INITIAL ZERO OUT OF RANGE. Loads inside the range can be zeroed: start with an
+empty platform. Initial zero and tracking offsets are not saved.
+The stable, calibrated center-of-zero indication uses unrounded gross weight
+within +/-0.25 division. Untared, stable zero tracking operates within
+0.5 division at up to 0.5 division/second, bounded to +/-2% of capacity
+relative to calibration zero. It does not track when the initial offset is
+already outside that bound.
+These settings are provisional and do not establish legal-for-trade compliance.
+
 ## Safety
 ADC timeout and stuck-DOUT detection in src/app.c. IWDG (about 2 s) is
 refreshed only in the main loop: do not refresh it from an interrupt.

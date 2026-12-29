@@ -31,11 +31,20 @@ static void show(const app_t *a, int weight, char *out, size_t n)
                  ch, (long)s->last_raw, (long)scale_counts(s));
     else if (!s->calibrated)
         snprintf(out, n, "CH%d NOT CALIBRATED\r\n", ch);
+    else if (a->initial_zero == INITIAL_ZERO_PENDING && scale_saturated(s))
+        snprintf(out, n, "CH%d ADC SATURATED\r\n", ch);
+    else if (a->initial_zero == INITIAL_ZERO_PENDING)
+        snprintf(out, n, "CH%d INITIAL ZERO PENDING\r\n", ch);
+    else if (!s->hist_n)
+        snprintf(out, n, "CH%d filter settling\r\n", ch);
     else
-        snprintf(out, n, "CH%d net=%ld g %s=%ld g %s%s\r\n",
+        snprintf(out, n, "CH%d net=%ld g %s=%ld g %s%s%s%s\r\n",
                  ch, (long)scale_net_g(s), s->preset_tare ? "PT" : "tare",
                  (long)s->tare_g, scale_stable(s) ? "stable" : "moving",
-                 scale_overload(s) ? " OVERLOAD" : "");
+                 scale_overload(s) ? " OVERLOAD" : "",
+                 scale_center_zero(s) ? " CENTER ZERO" : "",
+                 a->initial_zero == INITIAL_ZERO_OUT_OF_RANGE ?
+                 " INITIAL ZERO OUT OF RANGE" : "");
 }
 
 /**
@@ -102,6 +111,9 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
         }
     }
     else { snprintf(out, n, "ERR, type help\r\n"); return; }
+
+    if (ok && (!strcmp(cmd, "z") || !strcmp(cmd, "zero") || !strcmp(cmd, "cal")))
+        a->initial_zero = INITIAL_ZERO_NONE;
 
     /* calibration changes are saved at once */
     const char *note = "";
