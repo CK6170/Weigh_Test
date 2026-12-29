@@ -13,7 +13,7 @@
 static const char HELP[] =
     "b (brut counts) | w | z | t (again clears) | t <grams> (preset)\r\n"
     "calibration: zero, then cal <grams> (saved automatically)\r\n"
-    "save | defaults yes | x (EEPROM) | n (EEPROM hex)\r\n"
+    "save | defaults yes | x (eeprom) | n (eeprom hex)\r\n"
     "ch 1|2 | gain 1|2|64|128 | rate 10|80 | info\r\n"
     "filter 0..4 (0=3x4 1=4x3 2=6x2 3=4x4 4=8x4) | filter <taps> <stages>\r\n";
 
@@ -23,28 +23,28 @@ static void show(const app_t *a, int weight, char *out, size_t n)
     const scale_t *s = &a->scale[a->ch];
     int ch = a->ch + 1;
     if (a->adc_fault)
-        snprintf(out, n, "CH%d ADC ERROR\r\n", ch);
+        snprintf(out, n, "ch%d adc error\r\n", ch);
     else if (!s->n)
-        snprintf(out, n, "CH%d no data yet\r\n", ch);
+        snprintf(out, n, "ch%d no data yet\r\n", ch);
     else if (!weight)
-        snprintf(out, n, "CH%d last=%ld avg=%ld\r\n",
+        snprintf(out, n, "ch%d last=%ld avg=%ld\r\n",
                  ch, (long)s->last_raw, (long)scale_counts(s));
     else if (!s->calibrated)
-        snprintf(out, n, "CH%d NOT CALIBRATED\r\n", ch);
+        snprintf(out, n, "ch%d not calibrated\r\n", ch);
     else if (a->initial_zero == INITIAL_ZERO_PENDING && scale_saturated(s))
-        snprintf(out, n, "CH%d ADC SATURATED\r\n", ch);
+        snprintf(out, n, "ch%d adc saturated\r\n", ch);
     else if (a->initial_zero == INITIAL_ZERO_PENDING)
-        snprintf(out, n, "CH%d INITIAL ZERO PENDING\r\n", ch);
+        snprintf(out, n, "ch%d initial zero pending\r\n", ch);
     else if (!s->hist_n)
-        snprintf(out, n, "CH%d filter settling\r\n", ch);
+        snprintf(out, n, "ch%d filter settling\r\n", ch);
     else
-        snprintf(out, n, "CH%d net=%ld g %s=%ld g %s%s%s%s\r\n",
-                 ch, (long)scale_net_g(s), s->preset_tare ? "PT" : "tare",
+        snprintf(out, n, "ch%d net=%ld g %s=%ld g %s%s%s%s\r\n",
+                 ch, (long)scale_net_g(s), s->preset_tare ? "pt" : "tare",
                  (long)s->tare_g, scale_stable(s) ? "stable" : "moving",
-                 scale_overload(s) ? " OVERLOAD" : "",
-                 scale_center_zero(s) ? " CENTER ZERO" : "",
+                 scale_overload(s) ? " overload" : "",
+                 scale_center_zero(s) ? " center zero" : "",
                  a->initial_zero == INITIAL_ZERO_OUT_OF_RANGE ?
-                 " INITIAL ZERO OUT OF RANGE" : "");
+                 " initial zero out of range" : "");
 }
 
 /**
@@ -74,7 +74,7 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
         char name[24];
         app_filter_name(a->taps, a->stages, name, sizeof name);
         snprintf(out, n, "ch=%d gain=%d rate=%d filter=%s adc=%s\r\n",
-                 a->ch + 1, a->gain, a->sps, name, a->adc_fault ? "ERROR" : "ok");
+                 a->ch + 1, a->gain, a->sps, name, a->adc_fault ? "error" : "ok");
         return;
     }
     if (!strcmp(cmd, "z"))         ok = scale_rezero(s);
@@ -99,7 +99,7 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
     else if (!strcmp(cmd, "rate")) ok = has && app_set_rate(a, (int)v);
     else if (!strcmp(cmd, "gain")) {
         ok = has && app_set_gain(a, (int)v);
-        if (ok) { snprintf(out, n, "OK, now zero and calibrate again\r\n"); return; }
+        if (ok) { snprintf(out, n, "ok, now zero and calibrate again\r\n"); return; }
     }
     else if (!strcmp(cmd, "filter")) {
         if (!p2[0])                    /* one value: preset number */
@@ -110,7 +110,7 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
             ok = has && !*end && app_set_filter(a, (int)v, (int)st);
         }
     }
-    else { snprintf(out, n, "ERR, type help\r\n"); return; }
+    else { snprintf(out, n, "err, type help\r\n"); return; }
 
     if (ok && (!strcmp(cmd, "z") || !strcmp(cmd, "zero") || !strcmp(cmd, "cal")))
         a->initial_zero = INITIAL_ZERO_NONE;
@@ -118,7 +118,7 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
     /* calibration changes are saved at once */
     const char *note = "";
     if (ok && a->store && (!strcmp(cmd, "cal") || (!strcmp(cmd, "zero") && s->calibrated)))
-        note = storage_save(a) ? ", saved" : ", SAVE FAILED";
+        note = storage_save(a) ? ", saved" : ", save failed";
 
-    snprintf(out, n, "%s %s CH%d%s\r\n", ok ? "OK" : "ERR", cmd, a->ch + 1, note);
+    snprintf(out, n, "%s %s ch%d%s\r\n", ok ? "ok" : "err", cmd, a->ch + 1, note);
 }

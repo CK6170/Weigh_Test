@@ -118,32 +118,32 @@ static void add(char *out, size_t n, const char *fmt, ...)
 void storage_describe(const app_t *a, char *out, size_t n)
 {
     out[0] = 0;
-    if (!a->store) { add(out, n, "no EEPROM\r\n"); return; }
+    if (!a->store) { add(out, n, "no eeprom\r\n"); return; }
     record_t r;
     int active = newest(a->store, &r);
     for (int page = 0; page < 2; page++) {
         bool ok = load_page(a->store, page, &r);
-        add(out, n, "page %d: sig=0x%04X ", page, (unsigned)r.signature);
+        add(out, n, "page %d: sig=0x%04x ", page, (unsigned)r.signature);
         if (!ok) {
-            add(out, n, "%s\r\n", r.signature != STORAGE_SIGNATURE ? "BAD SIGNATURE" :
-                r.version != VERSION ? "OLD VERSION" : "BAD CRC");
+            add(out, n, "%s\r\n", r.signature != STORAGE_SIGNATURE ? "bad signature" :
+                r.version != VERSION ? "old version" : "bad crc");
             continue;
         }
-        add(out, n, "ver=%u seq=%lu crc=0x%08lX%s\r\n", (unsigned)r.version,
-            (unsigned long)r.seq, (unsigned long)r.crc, page == active ? " ACTIVE" : "");
+        add(out, n, "ver=%u seq=%lu crc=0x%08lx%s\r\n", (unsigned)r.version,
+            (unsigned long)r.seq, (unsigned long)r.crc, page == active ? " active" : "");
         char name[24];
         app_filter_name((int)r.taps, (int)r.stages, name, sizeof name);
         add(out, n, "  ch=%ld gain=%ld rate=%ld filter=%s\r\n", (long)r.channel,
             (long)r.gain, (long)r.sps, name);
         for (int i = 0; i < 2; i++) {
             if (!r.cal[i].calibrated) {
-                add(out, n, "  CH%d not calibrated\r\n", i + 1);
+                add(out, n, "  ch%d not calibrated\r\n", i + 1);
                 continue;
             }
             /* printed as integers: the small printf has no float support */
             float k = r.cal[i].counts_per_g;
             long m = (long)((k < 0 ? -k : k) * 1000.0f + 0.5f);
-            add(out, n, "  CH%d zcal=%ld factor=%s%ld.%03ld\r\n", i + 1,
+            add(out, n, "  ch%d zcal=%ld factor=%s%ld.%03ld\r\n", i + 1,
                 (long)r.cal[i].zero_counts, k < 0 ? "-" : "", m / 1000, m % 1000);
         }
     }
@@ -152,14 +152,14 @@ void storage_describe(const app_t *a, char *out, size_t n)
 void storage_hex(const app_t *a, char *out, size_t n)
 {
     out[0] = 0;
-    if (!a->store) { add(out, n, "no EEPROM\r\n"); return; }
+    if (!a->store) { add(out, n, "no eeprom\r\n"); return; }
     for (int page = 0; page < 2; page++) {
         uint8_t b[sizeof(record_t)];
         a->store->read(page, b, sizeof b);
         add(out, n, "page %d\r\n", page);
         for (size_t i = 0; i < sizeof b; i++) {
-            if (i % 16 == 0) add(out, n, "%03X:", (unsigned)i);
-            add(out, n, " %02X", (unsigned)b[i]);
+            if (i % 16 == 0) add(out, n, "%03x:", (unsigned)i);
+            add(out, n, " %02x", (unsigned)b[i]);
             if (i % 16 == 15 || i == sizeof b - 1) add(out, n, "\r\n");
         }
     }

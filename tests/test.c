@@ -3,6 +3,7 @@
  * PC tests against a simulated ADS1232. assert() stops at the first failure.
  */
 #include <assert.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 #include "cli.h"
@@ -63,6 +64,8 @@ static void run(void) { for (int i = 0; i < 100; i++) { now += 12; app_poll(&a);
 static int cmd(const char *line, const char *expect)
 {
     cli_exec(&a, line, reply, sizeof reply);
+    for (const unsigned char *p = (const unsigned char *)reply; *p; p++)
+        assert(!isupper(*p));
     return strstr(reply, expect) != NULL;
 }
 
@@ -82,42 +85,43 @@ int main(void)
     assert(g1 == 1 && g0 == 1 && fast == 1);          /* 128, 80 SPS */
     level[0] = 1000; run();
     assert(offset_cals == 1);
-    assert(cmd("zero", "OK"));
+    assert(cmd("help", "eeprom") && cmd("x", "no eeprom") && cmd("n", "no eeprom"));
+    assert(cmd("zero", "ok"));
     level[0] = 2001000; run();
-    assert(cmd("cal 2000", "OK"));
+    assert(cmd("cal 2000", "ok"));
     assert(cmd("w", "net=2000 g"));
     assert(cmd("b", "last=2001000"));
     level[0] = 1000 + 50000; run();                   /* 50 g drift */
-    assert(cmd("z", "OK") && cmd("w", "net=0 g"));
+    assert(cmd("z", "ok") && cmd("w", "net=0 g"));
     level[0] = 1000 + 500000; run();                  /* outside 2 % */
-    assert(cmd("z", "ERR") && cmd("w", "net=450 g"));
-    assert(cmd("t", "OK") && a.scale[0].tare_g == 450);
-    assert(cmd("t", "OK") && a.scale[0].tare_g == 0);
-    assert(cmd("t 123", "OK") && cmd("w", "net=325 g PT=125 g"));
+    assert(cmd("z", "err") && cmd("w", "net=450 g"));
+    assert(cmd("t", "ok") && a.scale[0].tare_g == 450);
+    assert(cmd("t", "ok") && a.scale[0].tare_g == 0);
+    assert(cmd("t 123", "ok") && cmd("w", "net=325 g pt=125 g"));
 
     /* channel switching keeps each calibration */
     level[1] = -3000;
-    assert(cmd("ch 2", "OK") && a.scale[1].n == 0);
+    assert(cmd("ch 2", "ok") && a.scale[1].n == 0);
     run();
-    assert(cmd("w", "CH2 NOT CALIBRATED"));
-    assert(cmd("ch 1", "OK")); run();
-    assert(cmd("w", "CH1 net=325 g"));
-    assert(cmd("ch 3", "ERR") && cmd("mode 3", "ERR"));
+    assert(cmd("w", "ch2 not calibrated"));
+    assert(cmd("ch 1", "ok")); run();
+    assert(cmd("w", "ch1 net=325 g"));
+    assert(cmd("ch 3", "err") && cmd("mode 3", "err"));
 
     /* filter presets and custom shape */
     static const int shape[5][2] = { {3,4}, {4,3}, {6,2}, {4,4}, {8,4} };
     for (int i = 0; i < 5; i++) {
         char line[16];
         snprintf(line, sizeof line, "filter %d", i);
-        assert(cmd(line, "OK"));
+        assert(cmd(line, "ok"));
         assert(a.scale[0].taps == shape[i][0] && a.scale[0].stages == shape[i][1]);
     }
-    assert(cmd("filter 5", "ERR") && cmd("filter 16 2", "OK") && cmd("filter 33 1", "ERR"));
+    assert(cmd("filter 5", "err") && cmd("filter 16 2", "ok") && cmd("filter 33 1", "err"));
 
-    assert(cmd("rate 10", "OK") && fast == 0 && a.scale[0].calibrated);
-    assert(cmd("gain 64", "OK") && g1 == 1 && g0 == 0 && !a.scale[0].calibrated);
+    assert(cmd("rate 10", "ok") && fast == 0 && a.scale[0].calibrated);
+    assert(cmd("gain 64", "ok") && g1 == 1 && g0 == 0 && !a.scale[0].calibrated);
     assert(a.scale[0].taps == 16);                    /* filter survives gain change */
-    assert(cmd("gain 5", "ERR") && cmd("cal x", "ERR"));
+    assert(cmd("gain 5", "err") && cmd("cal x", "err"));
 
     /* 8 x 4 step response: nothing until full, settled after 29 samples */
     scale_t f;
@@ -136,18 +140,18 @@ int main(void)
     memset(flash, 0xFF, sizeof flash);
     app_init(&a, &io, 1);
     assert(!storage_start(&a, &store));
-    level[0] = 1000; run(); assert(cmd("zero", "OK"));
+    level[0] = 1000; run(); assert(cmd("zero", "ok"));
     level[0] = 2001000; run(); assert(cmd("cal 2000", "saved"));
-    assert(cmd("filter 4", "OK") && cmd("rate 10", "OK") && cmd("save", "OK"));
+    assert(cmd("filter 4", "ok") && cmd("rate 10", "ok") && cmd("save", "ok"));
     app_init(&a, &io, 2);
     assert(storage_start(&a, &store));
     assert(a.ch == 0 && a.sps == 10 && a.taps == 8 && a.stages == 4 && a.gain == 128);
     assert(a.initial_zero == INITIAL_ZERO_PENDING);
     for (int i = 0; i < 15; i++) { now += 12; app_poll(&a); }
-    assert(cmd("w", "INITIAL ZERO PENDING"));
+    assert(cmd("w", "initial zero pending"));
     run();
     assert(a.initial_zero == INITIAL_ZERO_DONE);
-    assert(cmd("w", "net=0 g") && strstr(reply, "CENTER ZERO"));
+    assert(cmd("w", "net=0 g") && strstr(reply, "center zero"));
     assert(app_set_filter(&a, 8, 4));
     now += 12; app_poll(&a);
     assert(cmd("w", "filter settling"));
@@ -155,29 +159,30 @@ int main(void)
 
     /* an interrupted save keeps the previous record */
     fail_write = 1;
-    assert(cmd("filter 1", "OK") && cmd("save", "ERR"));
+    assert(cmd("cal 2000", "save failed"));
+    assert(cmd("filter 1", "ok") && cmd("save", "err"));
     fail_write = 0;
     app_init(&a, &io, 1);
     assert(storage_start(&a, &store) && a.taps == 8);
 
     assert(cmd("defaults", "defaults yes"));
-    assert(cmd("defaults yes", "OK"));
+    assert(cmd("defaults yes", "ok"));
     app_init(&a, &io, 1);
     assert(storage_start(&a, &store) && a.sps == 80 && !a.scale[0].calibrated);
 
     /* EEPROM views and the signature */
-    assert(cmd("x", "sig=0x4826") && strstr(reply, "ACTIVE"));
+    assert(cmd("x", "sig=0x4826") && strstr(reply, "active"));
     assert(cmd("n", "000: 26 48 02 00"));
     assert(strstr(reply, "010:"));
     assert(cmd("x", "zcal=") && strstr(reply, "factor=") && strstr(reply, "filter="));
-    assert(cmd("filter 2", "OK") && cmd("info", "filter=2(6x2)"));
-    assert(cmd("filter 16 2", "OK") && cmd("info", "filter=custom(16x2)"));
+    assert(cmd("filter 2", "ok") && cmd("info", "filter=2(6x2)"));
+    assert(cmd("filter 16 2", "ok") && cmd("info", "filter=custom(16x2)"));
     flash[0][0] = flash[1][0] = 0;             /* damage the signature */
     app_init(&a, &io, 1);
     assert(!storage_start(&a, &store));
     assert(a.sps == 80 && a.taps == FILTER_TAPS && !a.scale[0].calibrated);
-    assert(cmd("x", "BAD SIGNATURE"));
-    assert(cmd("raw", "ERR") && cmd("tare", "ERR"));
+    assert(cmd("x", "bad signature"));
+    assert(cmd("raw", "err") && cmd("tare", "err"));
 
     /* shift and divide paths: exact for constant negative full scale */
     static const int t[] = { 1, 3, 4, 6, 8, 32 };
@@ -253,30 +258,31 @@ int main(void)
 
     /* Startup zero is decided once; an out-of-range load stays visible. */
     app_init(&a, &io, 1);
-    level[0] = 1000; run(); assert(cmd("zero", "OK"));
-    level[0] = 2001000; run(); assert(cmd("cal 2000", "OK"));
+    level[0] = 1000; run(); assert(cmd("zero", "ok"));
+    level[0] = 2001000; run(); assert(cmd("cal 2000", "ok"));
     memset(flash, 0xFF, sizeof flash);
     a.store = &store;
     assert(storage_save(&a));
     app_init(&a, &io, 1);
     assert(storage_start(&a, &store));
     level[0] = -0x800000; run();
-    assert(a.initial_zero == INITIAL_ZERO_PENDING && cmd("w", "ADC SATURATED"));
+    assert(a.initial_zero == INITIAL_ZERO_PENDING && cmd("w", "adc saturated"));
     level[0] = 2252000; run();
     assert(a.initial_zero == INITIAL_ZERO_OUT_OF_RANGE);
-    assert(cmd("w", "net=2250 g") && strstr(reply, "INITIAL ZERO OUT OF RANGE"));
+    assert(cmd("w", "net=2250 g") && strstr(reply, "initial zero out of range"));
+    level[0] = 0x7FFFFF; run(); assert(cmd("w", "overload"));
     level[0] = 101000; run();
     assert(a.initial_zero == INITIAL_ZERO_OUT_OF_RANGE && a.scale[0].zero_offset == 0);
-    assert(cmd("z", "OK") && a.initial_zero == INITIAL_ZERO_NONE);
+    assert(cmd("z", "ok") && a.initial_zero == INITIAL_ZERO_NONE);
 
     /* ADC faults: silent, stuck low, and recovery */
     for (int fault = 1; fault <= 2; fault++) {
         now = 0xFFFFF000u;                      /* counter wraps during the test */
         app_init(&a, &io, 1);
-        level[0] = 1000; run(); assert(cmd("zero", "OK"));
-        level[0] = 2001000; run(); assert(cmd("cal 2000", "OK") && !a.adc_fault);
+        level[0] = 1000; run(); assert(cmd("zero", "ok"));
+        level[0] = 2001000; run(); assert(cmd("cal 2000", "ok") && !a.adc_fault);
         adc_state = fault; run(); run();
-        assert(a.adc_fault && cmd("w", "ADC ERROR") && cmd("z", "ERR"));
+        assert(a.adc_fault && cmd("w", "adc error") && cmd("info", "adc=error") && cmd("z", "err"));
         adc_state = 0; run();
         assert(!a.adc_fault && cmd("w", "net=2000 g"));
     }

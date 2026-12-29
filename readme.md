@@ -48,7 +48,7 @@ w
 
 On hardware, use a known test mass and wait for a stable reading before each
 calibration step. `cal` saves calibration automatically when storage is
-available; check the response for `SAVE FAILED`.
+available; check the response for `save failed`.
 
 ## STM32 build
 
@@ -107,9 +107,9 @@ unsaturated reading and attempts initial zero once, from **-5% to +15% of
 capacity** relative to calibration zero. At the default capacity, that is
 -750 g to +2,250 g. A real load within this range can be zeroed: **start with
 an empty platform**. Outside the range, calibration zero is retained and the
-console reports `INITIAL ZERO OUT OF RANGE`.
+console reports `initial zero out of range`.
 
-`CENTER ZERO` indicates a stable, calibrated, unrounded gross reading within
+`center zero` indicates a stable, calibrated, unrounded gross reading within
 0.25 division of zero. Automatic zero tracking operates when stable, calibrated
 and untared, within 0.5 division of operating zero. It adjusts at up to
 0.5 division per second and stays within the configured +/-2% operating-zero

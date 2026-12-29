@@ -42,7 +42,7 @@ Bump VERSION when the record changes. Never write flash in the main loop.
 After restoring calibration, the selected channel waits for a stable, unsaturated
 reading and attempts initial zero once, from -5% to +15% of capacity relative to
 calibration zero. Outside that range, it retains calibration zero and reports
-INITIAL ZERO OUT OF RANGE. Loads inside the range can be zeroed: start with an
+initial zero out of range. Loads inside the range can be zeroed: start with an
 empty platform. Initial zero and tracking offsets are not saved.
 The stable, calibrated center-of-zero indication uses unrounded gross weight
 within +/-0.25 division. Untared, stable zero tracking operates within
