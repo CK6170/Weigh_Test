@@ -13,7 +13,8 @@
 
 /* Simulated platform load and ADC serial state. */
 static int load_g, gain_now = 128, sel, clk, pulses, fresh, out_bit;
-static uint32_t word;
+static uint32_t word, sim_ms;
+static int busy, adc_state;   /* 0 = working, 1 = silent, 2 = DOUT stuck low */
 
 /**
  * Fake SCLK. On each rising edge, present the next data bit. A new value is
@@ -32,17 +33,27 @@ static void m_sclk(int v)
             word = (uint32_t)c & 0xFFFFFF;
         }
         out_bit = pulses < 24 ? (word >> (23 - pulses)) & 1 : 1;
-        if (++pulses == 25) pulses = 0;
+        if (++pulses == 25) { pulses = 0; busy = 1; }
     }
     clk = v;
 }
 /* With SCLK low this is a ready check: always ready. */
-static int  m_dout(void) { if (!clk) { fresh = 1; return 0; } return out_bit; }
+static int  m_dout(void)
+{
+    if (adc_state == 2) return 0;
+    if (!clk) {
+        fresh = 1;
+        if (busy) { busy = 0; return 1; }     /* high right after a read */
+        return adc_state == 1;
+    }
+    return out_bit;
+}
+static uint32_t m_millis(void) { return sim_ms; }
 static void m_pin(int v) { (void)v; }
 static void m_a0(int v) { sel = v; }
 static void m_delay(uint32_t u) { (void)u; }
 static void m_gain(int a, int b) { static const int t[] = {1, 2, 64, 128}; gain_now = t[a * 2 + b]; }
-static const ads1232_io_t io = { m_sclk, m_pin, m_a0, m_dout, m_delay, m_gain, m_pin };
+static const ads1232_io_t io = { m_sclk, m_pin, m_a0, m_dout, m_delay, m_gain, m_pin, m_millis };
 
 /* Read a line, run it, and take 400 samples before the next prompt. */
 /* The two flash pages live in a file, so they survive restarting. */
@@ -71,14 +82,17 @@ int main(void)
         fclose(fp);
     }
     puts(storage_start(&a, &store) ? "saved settings loaded" : "no saved settings, using defaults");
-    puts("simulator: type help, load <grams>, exit");
+    puts("simulator: type help, load <grams>, adc off|low|on, exit");
     for (;;) {
-        for (int i = 0; i < 400; i++) app_poll(&a);
+        for (int i = 0; i < 400; i++) { sim_ms += 12; app_poll(&a); }
         printf("> "); fflush(stdout);
         if (!fgets(line, sizeof line, stdin)) return 0;
         line[strcspn(line, "\r\n")] = 0;
         if (!strcmp(line, "exit") || !strcmp(line, "quit") || !strcmp(line, "q")) return 0;
         if (sscanf(line, "load %d", &load_g) == 1) continue;
+        if (!strcmp(line, "adc off")) { adc_state = 1; continue; }
+        if (!strcmp(line, "adc low")) { adc_state = 2; continue; }
+        if (!strcmp(line, "adc on"))  { adc_state = 0; continue; }
         cli_exec(&a, line, out, sizeof out);
         fputs(out, stdout);
     }

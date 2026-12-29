@@ -12,7 +12,7 @@ add_executable(weigh.elf
   ${HAL}/Src/stm32f1xx_hal_gpio.c ${HAL}/Src/stm32f1xx_hal_gpio_ex.c
   ${HAL}/Src/stm32f1xx_hal_dma.c ${HAL}/Src/stm32f1xx_hal_flash.c
   ${HAL}/Src/stm32f1xx_hal_flash_ex.c ${HAL}/Src/stm32f1xx_hal_pwr.c
-  ${HAL}/Src/stm32f1xx_hal_exti.c ${HAL}/Src/stm32f1xx_hal_uart.c)
+  ${HAL}/Src/stm32f1xx_hal_exti.c ${HAL}/Src/stm32f1xx_hal_uart.c ${HAL}/Src/stm32f1xx_hal_iwdg.c)
 option(PINS_CONFIRMED "Pin map verified on the board" OFF)
 if(PINS_CONFIRMED)
   target_compile_definitions(weigh.elf PRIVATE PINS_CONFIRMED)

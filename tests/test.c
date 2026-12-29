@@ -11,7 +11,8 @@
 /* Simulated ADS1232 */
 static int32_t level[2] = { 8000, -3000 };
 static int sel, clk, pulses, reads[2], out_bit, fresh, offset_cals, g1, g0, fast;
-static uint32_t word;
+static uint32_t word, now;
+static int busy, adc_state;   /* 0 = working, 1 = silent, 2 = DOUT stuck low */
 
 /* Fake SCLK: shifts out level[sel], counts reads and offset calibrations. */
 static void m_sclk(int v)
@@ -21,17 +22,27 @@ static void m_sclk(int v)
         fresh = 0;
         if (pulses == 0) word = (uint32_t)level[sel] & 0xFFFFFF;
         out_bit = pulses < 24 ? (word >> (23 - pulses)) & 1 : 1;
-        if (++pulses == 25) { pulses = 0; reads[sel]++; out_bit = 0; }
+        if (++pulses == 25) { pulses = 0; reads[sel]++; busy = 1; }
     }
     clk = v;
 }
 static void m_pdwn(int v) { (void)v; }
 static void m_a0(int v) { sel = v; }
-static int  m_dout(void) { if (!clk) { fresh = 1; return 0; } return out_bit; }
+static int  m_dout(void)
+{
+    if (adc_state == 2) return 0;
+    if (!clk) {
+        fresh = 1;
+        if (busy) { busy = 0; return 1; }     /* high right after a read */
+        return adc_state == 1;
+    }
+    return out_bit;
+}
+static uint32_t m_millis(void) { return now; }
 static void m_gain(int a, int b) { g1 = a; g0 = b; }
 static void m_speed(int f) { fast = f; }
 static void m_delay(uint32_t u) { (void)u; }
-static const ads1232_io_t io = { m_sclk, m_pdwn, m_a0, m_dout, m_delay, m_gain, m_speed };
+static const ads1232_io_t io = { m_sclk, m_pdwn, m_a0, m_dout, m_delay, m_gain, m_speed, m_millis };
 
 /* Fake flash; fail_write simulates a power cut in the middle of a save. */
 static uint8_t flash[2][STORAGE_PAGE_SIZE];
@@ -47,7 +58,7 @@ static const storage_io_t store = { f_read, f_erase, f_write };
 
 static app_t a;
 static char reply[768];
-static void run(void) { for (int i = 0; i < 100; i++) app_poll(&a); }
+static void run(void) { for (int i = 0; i < 100; i++) { now += 12; app_poll(&a); } }
 /* Run a command; true if the reply contains expect. */
 static int cmd(const char *line, const char *expect)
 {
@@ -62,7 +73,7 @@ int main(void)
         reads[0] = reads[1] = 0;
         app_init(&a, &io, ch);
         run();
-        assert(reads[ch - 1] == 100 && reads[2 - ch] == 0);
+        assert(reads[ch - 1] >= 99 && reads[2 - ch] == 0);   /* 1 poll is busy after offset cal */
         assert(scale_counts(&a.scale[ch - 1]) == level[ch - 1]);
     }
 
@@ -159,6 +170,26 @@ int main(void)
     assert(a.sps == 80 && a.taps == FILTER_TAPS && !a.scale[0].calibrated);
     assert(cmd("x", "BAD SIGNATURE"));
     assert(cmd("raw", "ERR") && cmd("tare", "ERR"));
+
+    /* shift and divide paths: exact for constant negative full scale */
+    static const int t[] = { 1, 3, 4, 6, 8, 32 };
+    for (int i = 0; i < 6; i++) {
+        scale_set_filter(&f, t[i], 4);
+        for (int k = 0; k < 200; k++) scale_push(&f, -0x800000);
+        assert(scale_counts(&f) == -0x800000);
+    }
+
+    /* ADC faults: silent, stuck low, and recovery */
+    for (int fault = 1; fault <= 2; fault++) {
+        now = 0xFFFFF000u;                      /* counter wraps during the test */
+        app_init(&a, &io, 1);
+        level[0] = 1000; run(); assert(cmd("zero", "OK"));
+        level[0] = 2001000; run(); assert(cmd("cal 2000", "OK") && !a.adc_fault);
+        adc_state = fault; run(); run();
+        assert(a.adc_fault && cmd("w", "ADC ERROR") && cmd("z", "ERR"));
+        adc_state = 0; run();
+        assert(!a.adc_fault && cmd("w", "net=2000 g"));
+    }
 
     puts("all tests passed");
     return 0;

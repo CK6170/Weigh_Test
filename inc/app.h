@@ -32,6 +32,8 @@ typedef struct {
     int discard;
     int gain, sps;
     int taps, stages;  /* filter shape, applied to both channels */
+    bool adc_fault;      /* no data, or DOUT stuck low */
+    uint32_t last_ms;    /* time of the last conversion */
     bool adc_cal;   /* run ADC offset calibration on a settled sample */
 } app_t;
 

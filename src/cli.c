@@ -22,7 +22,9 @@ static void show(const app_t *a, int weight, char *out, size_t n)
 {
     const scale_t *s = &a->scale[a->ch];
     int ch = a->ch + 1;
-    if (!s->n)
+    if (a->adc_fault)
+        snprintf(out, n, "CH%d ADC ERROR\r\n", ch);
+    else if (!s->n)
         snprintf(out, n, "CH%d no data yet\r\n", ch);
     else if (!weight)
         snprintf(out, n, "CH%d last=%ld avg=%ld\r\n",
@@ -62,8 +64,8 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
     if (!strcmp(cmd, "info")) {
         char name[24];
         app_filter_name(a->taps, a->stages, name, sizeof name);
-        snprintf(out, n, "ch=%d gain=%d rate=%d filter=%s\r\n",
-                 a->ch + 1, a->gain, a->sps, name);
+        snprintf(out, n, "ch=%d gain=%d rate=%d filter=%s adc=%s\r\n",
+                 a->ch + 1, a->gain, a->sps, name, a->adc_fault ? "ERROR" : "ok");
         return;
     }
     if (!strcmp(cmd, "z"))         ok = scale_rezero(s);

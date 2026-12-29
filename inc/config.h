@@ -15,6 +15,10 @@
 #define ADC_GAIN          128   /* 1, 2, 64, 128 */
 #define ADC_SPS           80    /* 10 or 80 */
 /* Filter: FILTER_STAGES moving averages in series, FILTER_TAPS long each */
+/* No conversion for this long = ADC fault. Must exceed the ADC offset
+   calibration time, about 800 ms at 10 SPS. */
+#define ADC_TIMEOUT_MS    1500
+
 #define FILTER_TAPS       3     /* 1..FILTER_MAX_TAPS */
 #define FILTER_STAGES     4     /* 1..FILTER_MAX_STAGES */
 #define FILTER_MAX_TAPS   32    /* sets RAM use */

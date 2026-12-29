@@ -9,12 +9,23 @@
 #include <string.h>
 #include "scale.h"
 
+_Static_assert(FILTER_MAX_TAPS <= 255, "32-bit filter sum would overflow");
+
+/* @return log2(taps) if taps is a power of two, else -1 */
+static int shift_for(int taps)
+{
+    for (int k = 0; k < 8; k++)
+        if (taps == 1 << k) return k;
+    return -1;
+}
+
 /* Clear all state. The scale is uncalibrated afterwards. */
 void scale_init(scale_t *s)
 {
     memset(s, 0, sizeof *s);
     /* Also sets the stability band until the scale is calibrated. */
     s->taps = FILTER_TAPS;
+    s->shift = shift_for(FILTER_TAPS);
     s->stages = FILTER_STAGES;
     s->counts_per_g = 1000.0f;   /* placeholder until calibrated */
 }
@@ -30,6 +41,7 @@ bool scale_set_filter(scale_t *s, int taps, int stages)
     if (taps < 1 || taps > FILTER_MAX_TAPS || stages < 1 || stages > FILTER_MAX_STAGES)
         return false;
     s->taps = taps;
+    s->shift = shift_for(taps);
     s->stages = stages;
     scale_flush(s);
     return true;
@@ -55,7 +67,12 @@ void scale_push(scale_t *s, int32_t raw)
         s->stage[k].sum += v;
         s->stage[k].head = (s->stage[k].head + 1) % s->taps;
         if (s->stage[k].n < s->taps) return;
-        v = (int32_t)(s->stage[k].sum / s->taps);
+        /* Power of two: add half and shift (rounds to nearest; GCC shifts
+           negative values arithmetically). Otherwise hardware divide. */
+        if (s->shift >= 0)
+            v = (s->stage[k].sum + (s->taps >> 1)) >> s->shift;
+        else
+            v = s->stage[k].sum / s->taps;
     }
     s->hist[s->hist_head] = v;
     s->hist_head = (s->hist_head + 1) % STABLE_LEN;

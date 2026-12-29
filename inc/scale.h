@@ -19,9 +19,10 @@
  */
 typedef struct {
     int     taps, stages;
+    int     shift;           /* log2(taps), or -1 if not a power of two */
     struct {
         int32_t buf[FILTER_MAX_TAPS];
-        int64_t sum;
+        int32_t sum;         /* 24-bit samples: fits up to 255 taps */
         int     n, head;
     } stage[FILTER_MAX_STAGES];
     int     n;

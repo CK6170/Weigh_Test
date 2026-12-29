@@ -17,7 +17,7 @@ tests/        PC tests with a simulated ADC
 - Do not change chip option bytes or read protection without asking.
 
 ## Still missing
-Real pin map, periodic ADC offset calibration, watchdog, SPEED/GAIN pin setup.
+Real pin map, periodic ADC offset calibration, SPEED/GAIN pin setup.
 
 ## Build
 `cmake --preset Debug && cmake --build --preset Debug`
@@ -37,3 +37,7 @@ DE pin PA8 is a placeholder.
 ## Storage
 src/storage.c: record with CRC in two alternating 1 KB pages at 0x0800F800.
 Bump VERSION when the record changes. Never write flash in the main loop.
+
+## Safety
+ADC timeout and stuck-DOUT detection in src/app.c. IWDG (about 2 s) is
+refreshed only in the main loop: do not refresh it from an interrupt.

@@ -43,13 +43,15 @@ static void pdwn(int v) { HAL_GPIO_WritePin(PDWN_PORT, PDWN_PIN, v ? GPIO_PIN_SE
 static void a0(int v)   { HAL_GPIO_WritePin(A0_PORT, A0_PIN, v ? GPIO_PIN_SET : GPIO_PIN_RESET); }
 static int  dout(void)  { return HAL_GPIO_ReadPin(DOUT_PORT, DOUT_PIN) == GPIO_PIN_SET; }
 /* Approximate busy-wait; check the SCLK timing on an oscilloscope. */
+static uint32_t millis(void) { return HAL_GetTick(); }
+
 static void delay_us(uint32_t us)
 {
     for (volatile uint32_t i = us * (SystemCoreClock / 4000000u); i; i--) { }
 }
 
 /* Order must match the members of ads1232_io_t. */
-const ads1232_io_t board_io = { sclk, pdwn, a0, dout, delay_us, gain, speed };
+const ads1232_io_t board_io = { sclk, pdwn, a0, dout, delay_us, gain, speed, millis };
 
 /* Configure the ADC pins. Only GPIOB is clocked here. */
 void board_gpio_init(void)
@@ -123,6 +125,9 @@ void board_uart_init(void)
     HAL_UART_Init(&uart);
     __HAL_UART_ENABLE_IT(&uart, UART_IT_RXNE);
     HAL_NVIC_EnableIRQ(USART1_IRQn);
+    if (__HAL_RCC_GET_FLAG(RCC_FLAG_IWDGRST))
+        uart_send("\r\nrestarted by watchdog");
+    __HAL_RCC_CLEAR_RESET_FLAGS();
     uart_send("\r\nready, type help\r\n");
 }
 
@@ -186,3 +191,18 @@ static bool flash_write(int page, const void *src, size_t n)
 }
 
 const storage_io_t board_flash = { flash_read, flash_erase, flash_write };
+
+/* Independent watchdog, clocked by the internal LSI (nominally 40 kHz,
+   30..60 kHz). 40 kHz / 64 = 625 Hz, 1250 counts = 2 s (1.3 .. 2.7 s). */
+static IWDG_HandleTypeDef iwdg;
+
+void board_watchdog_start(void)
+{
+    __HAL_DBGMCU_FREEZE_IWDG();    /* do not reset while halted in the debugger */
+    iwdg.Instance = IWDG;
+    iwdg.Init.Prescaler = IWDG_PRESCALER_64;
+    iwdg.Init.Reload = 1250 - 1;
+    HAL_IWDG_Init(&iwdg);
+}
+
+void board_watchdog_kick(void) { HAL_IWDG_Refresh(&iwdg); }

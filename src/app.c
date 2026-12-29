@@ -40,6 +40,7 @@ static void restart_filter(app_t *a)
 {
     for (int i = 0; i < 2; i++) scale_flush(&a->scale[i]);
     a->discard = 4;          /* let the digital filter settle */
+    a->last_ms = a->io->millis();
 }
 
 /**
@@ -94,6 +95,7 @@ void app_init(app_t *a, const ads1232_io_t *io, int channel)
 {
     a->io = io;
     a->store = NULL;
+    a->adc_fault = false;
     a->taps = FILTER_TAPS;
     a->stages = FILTER_STAGES;
     scale_init(&a->scale[0]);
@@ -110,7 +112,17 @@ void app_init(app_t *a, const ads1232_io_t *io, int channel)
  */
 void app_poll(app_t *a)
 {
-    if (!ads1232_ready(a->io)) return;
+    if (!ads1232_ready(a->io)) {
+        /* unsigned subtraction stays correct when the counter wraps */
+        if (a->io->millis() - a->last_ms > ADC_TIMEOUT_MS) {
+            a->adc_fault = true;       /* never keep showing an old weight */
+            restart_filter(a);
+            ads1232_power_up(a->io);   /* try to recover */
+            a->adc_cal = true;
+        }
+        return;
+    }
+    a->last_ms = a->io->millis();
     /* Offset calibration runs on the first settled conversion. */
     if (a->discard == 0 && a->adc_cal) {
         ads1232_read_and_calibrate(a->io);
@@ -118,6 +130,13 @@ void app_poll(app_t *a)
         return;
     }
     int32_t raw = ads1232_read(a->io);
+    /* DOUT must be high after the 25th clock; if not, the line is stuck */
+    if (ads1232_ready(a->io)) {
+        a->adc_fault = true;
+        restart_filter(a);
+        return;
+    }
+    a->adc_fault = false;
     if (a->discard > 0) { a->discard--; return; }
     scale_push(&a->scale[a->ch], raw);
 }
