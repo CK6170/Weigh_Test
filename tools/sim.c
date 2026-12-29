@@ -62,7 +62,7 @@ static const storage_io_t store = { f_read, f_erase, f_write };
 
 int main(void)
 {
-    app_t a; char line[64], out[320];
+    app_t a; char line[64], out[768];
     app_init(&a, &io, LC_CHANNEL);
     memset(flash, 0xFF, sizeof flash);
     FILE *fp = fopen(FLASH_FILE, "rb");

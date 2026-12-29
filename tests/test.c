@@ -46,7 +46,7 @@ static bool f_write(int p, const void *s, size_t n)
 static const storage_io_t store = { f_read, f_erase, f_write };
 
 static app_t a;
-static char reply[320];
+static char reply[768];
 static void run(void) { for (int i = 0; i < 100; i++) app_poll(&a); }
 /* Run a command; true if the reply contains expect. */
 static int cmd(const char *line, const char *expect)
@@ -75,14 +75,14 @@ int main(void)
     level[0] = 2001000; run();
     assert(cmd("cal 2000", "OK"));
     assert(cmd("w", "net=2000 g"));
-    assert(cmd("raw", "last=2001000"));
+    assert(cmd("b", "last=2001000"));
     level[0] = 1000 + 50000; run();                   /* 50 g drift */
     assert(cmd("z", "OK") && cmd("w", "net=0 g"));
     level[0] = 1000 + 500000; run();                  /* outside 2 % */
     assert(cmd("z", "ERR") && cmd("w", "net=450 g"));
-    assert(cmd("tare", "OK") && a.scale[0].tare_g == 450);
-    assert(cmd("tare", "OK") && a.scale[0].tare_g == 0);
-    assert(cmd("tare 123", "OK") && cmd("w", "net=325 g PT=125 g"));
+    assert(cmd("t", "OK") && a.scale[0].tare_g == 450);
+    assert(cmd("t", "OK") && a.scale[0].tare_g == 0);
+    assert(cmd("t 123", "OK") && cmd("w", "net=325 g PT=125 g"));
 
     /* channel switching keeps each calibration */
     level[1] = -3000;
@@ -145,6 +145,20 @@ int main(void)
     assert(cmd("defaults yes", "OK"));
     app_init(&a, &io, 1);
     assert(storage_start(&a, &store) && a.sps == 80 && !a.scale[0].calibrated);
+
+    /* EEPROM views and the signature */
+    assert(cmd("x", "sig=0x4826") && strstr(reply, "ACTIVE"));
+    assert(cmd("n", "000: 26 48 02 00"));
+    assert(strstr(reply, "010:"));
+    assert(cmd("x", "zcal=") && strstr(reply, "factor=") && strstr(reply, "filter="));
+    assert(cmd("filter 2", "OK") && cmd("info", "filter=2(6x2)"));
+    assert(cmd("filter 16 2", "OK") && cmd("info", "filter=custom(16x2)"));
+    flash[0][0] = flash[1][0] = 0;             /* damage the signature */
+    app_init(&a, &io, 1);
+    assert(!storage_start(&a, &store));
+    assert(a.sps == 80 && a.taps == FILTER_TAPS && !a.scale[0].calibrated);
+    assert(cmd("x", "BAD SIGNATURE"));
+    assert(cmd("raw", "ERR") && cmd("tare", "ERR"));
 
     puts("all tests passed");
     return 0;

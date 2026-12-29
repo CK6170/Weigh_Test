@@ -2,8 +2,23 @@
  * @file  app.c
  * Channel selection, ADC settings and the polling step of the main loop.
  */
-#include <stddef.h>
+#include <stdio.h>
 #include "app.h"
+
+const struct filter_preset app_presets[APP_PRESETS] = {
+    {3, 4}, {4, 3}, {6, 2}, {4, 4}, {8, 4}
+};
+
+void app_filter_name(int taps, int stages, char *out, size_t n)
+{
+    for (int i = 0; i < APP_PRESETS; i++) {
+        if (app_presets[i].taps == taps && app_presets[i].stages == stages) {
+            snprintf(out, n, "%d(%dx%d)", i, taps, stages);
+            return;
+        }
+    }
+    snprintf(out, n, "custom(%dx%d)", taps, stages);
+}
 
 /* Drop the filter contents and let the ADC settle. */
 static void restart_filter(app_t *a);

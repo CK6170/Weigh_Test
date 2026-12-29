@@ -131,7 +131,7 @@ void board_uart_poll(app_t *a)
 {
     static char line[32];
     static unsigned len;
-    static char out[320];
+    static char out[768];
     while (rx_tail != rx_head) {
         char c = (char)rx[rx_tail++ % sizeof rx];
         if (c == '\r' || c == '\n') {

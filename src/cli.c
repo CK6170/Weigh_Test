@@ -11,19 +11,13 @@
 #include "storage.h"
 
 static const char HELP[] =
-    "raw | w | z | tare (again clears) | tare <grams> (preset)\r\n"
+    "b (brut counts) | w | z | t (again clears) | t <grams> (preset)\r\n"
     "calibration: zero, then cal <grams> (saved automatically)\r\n"
-    "save | defaults yes\r\n"
+    "save | defaults yes | x (EEPROM) | n (EEPROM hex)\r\n"
     "ch 1|2 | gain 1|2|64|128 | rate 10|80 | info\r\n"
     "filter 0..4 (0=3x4 1=4x3 2=6x2 3=4x4 4=8x4) | filter <taps> <stages>\r\n";
 
-/* "filter n" presets, taps x stages, fastest first */
-static const struct { int taps, stages; } PRESET[] = {
-    {3, 4}, {4, 3}, {6, 2}, {4, 4}, {8, 4}
-};
-#define PRESETS (int)(sizeof PRESET / sizeof PRESET[0])
-
-/* Format the reply for "raw" (weight = 0) or "w" (weight = 1). */
+/* Format the reply for "b" (weight = 0) or "w" (weight = 1). */
 static void show(const app_t *a, int weight, char *out, size_t n)
 {
     const scale_t *s = &a->scale[a->ch];
@@ -60,17 +54,21 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
     scale_t *s = &a->scale[a->ch];
     bool ok = false;
 
-    if (!strcmp(cmd, "raw"))  { show(a, 0, out, n); return; }
+    if (!strcmp(cmd, "b"))    { show(a, 0, out, n); return; }
+    if (!strcmp(cmd, "x"))    { storage_describe(a, out, n); return; }
+    if (!strcmp(cmd, "n"))    { storage_hex(a, out, n); return; }
     if (!strcmp(cmd, "w"))    { show(a, 1, out, n); return; }
     if (!strcmp(cmd, "help")) { snprintf(out, n, "%s", HELP); return; }
     if (!strcmp(cmd, "info")) {
-        snprintf(out, n, "ch=%d gain=%d rate=%d filter=%dx%d\r\n",
-                 a->ch + 1, a->gain, a->sps, a->taps, a->stages);
+        char name[24];
+        app_filter_name(a->taps, a->stages, name, sizeof name);
+        snprintf(out, n, "ch=%d gain=%d rate=%d filter=%s\r\n",
+                 a->ch + 1, a->gain, a->sps, name);
         return;
     }
     if (!strcmp(cmd, "z"))         ok = scale_rezero(s);
     else if (!strcmp(cmd, "zero")) ok = scale_zero(s);
-    else if (!strcmp(cmd, "tare")) {
+    else if (!strcmp(cmd, "t")) {
         if (!p1[0]) ok = scale_tare(s);
         else ok = has && v >= 0 && v <= CAPACITY_G && scale_preset_tare(s, (int32_t)v);
     }
@@ -94,8 +92,8 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
     }
     else if (!strcmp(cmd, "filter")) {
         if (!p2[0])                    /* one value: preset number */
-            ok = has && v >= 0 && v < PRESETS &&
-                 app_set_filter(a, PRESET[v].taps, PRESET[v].stages);
+            ok = has && v >= 0 && v < APP_PRESETS &&
+                 app_set_filter(a, app_presets[v].taps, app_presets[v].stages);
         else {                         /* two values: taps and stages */
             long st = strtol(p2, &end, 10);
             ok = has && !*end && app_set_filter(a, (int)v, (int)st);

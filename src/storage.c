@@ -3,14 +3,16 @@
  * Record format, CRC and the two-page update scheme.
  * The z zero and the tare are not stored.
  */
+#include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 #include "storage.h"
 
-#define MAGIC   0x57454947u   /* "WEIG" */
-#define VERSION 1u            /* change when the record layout changes */
+#define VERSION 2u            /* change when the record layout changes */
 
 typedef struct {
-    uint32_t magic, version, seq;
+    uint16_t signature, version;
+    uint32_t seq;
     int32_t  channel, gain, sps, taps, stages;
     struct { int32_t zero_counts; float counts_per_g; int32_t calibrated; } cal[2];
     uint32_t crc;             /* last, so an interrupted write is detected */
@@ -33,7 +35,7 @@ static uint32_t crc32(const void *data, size_t n)
 static bool load_page(const storage_io_t *io, int page, record_t *r)
 {
     io->read(page, r, sizeof *r);
-    return r->magic == MAGIC && r->version == VERSION &&
+    return r->signature == STORAGE_SIGNATURE && r->version == VERSION &&
            r->crc == crc32(r, offsetof(record_t, crc));
 }
 
@@ -81,7 +83,7 @@ bool storage_save(app_t *a)
     int page = newest(a->store, &old);
 
     memset(&r, 0, sizeof r);                 /* no random padding in the CRC */
-    r.magic = MAGIC;
+    r.signature = STORAGE_SIGNATURE;
     r.version = VERSION;
     r.seq = page < 0 ? 1 : old.seq + 1;
     r.channel = a->ch + 1;
@@ -100,4 +102,64 @@ bool storage_save(app_t *a)
     if (!a->store->erase(target)) return false;
     if (!a->store->write(target, &r, sizeof r)) return false;
     return load_page(a->store, target, &check) && check.seq == r.seq;
+}
+
+/* snprintf that appends to out and never overruns it */
+static void add(char *out, size_t n, const char *fmt, ...)
+{
+    size_t used = strlen(out);
+    va_list ap;
+    va_start(ap, fmt);
+    if (used < n) vsnprintf(out + used, n - used, fmt, ap);
+    va_end(ap);
+}
+
+void storage_describe(const app_t *a, char *out, size_t n)
+{
+    out[0] = 0;
+    if (!a->store) { add(out, n, "no EEPROM\r\n"); return; }
+    record_t r;
+    int active = newest(a->store, &r);
+    for (int page = 0; page < 2; page++) {
+        bool ok = load_page(a->store, page, &r);
+        add(out, n, "page %d: sig=0x%04X ", page, (unsigned)r.signature);
+        if (!ok) {
+            add(out, n, "%s\r\n", r.signature != STORAGE_SIGNATURE ? "BAD SIGNATURE" :
+                r.version != VERSION ? "OLD VERSION" : "BAD CRC");
+            continue;
+        }
+        add(out, n, "ver=%u seq=%lu crc=0x%08lX%s\r\n", (unsigned)r.version,
+            (unsigned long)r.seq, (unsigned long)r.crc, page == active ? " ACTIVE" : "");
+        char name[24];
+        app_filter_name((int)r.taps, (int)r.stages, name, sizeof name);
+        add(out, n, "  ch=%ld gain=%ld rate=%ld filter=%s\r\n", (long)r.channel,
+            (long)r.gain, (long)r.sps, name);
+        for (int i = 0; i < 2; i++) {
+            if (!r.cal[i].calibrated) {
+                add(out, n, "  CH%d not calibrated\r\n", i + 1);
+                continue;
+            }
+            /* printed as integers: the small printf has no float support */
+            float k = r.cal[i].counts_per_g;
+            long m = (long)((k < 0 ? -k : k) * 1000.0f + 0.5f);
+            add(out, n, "  CH%d zcal=%ld factor=%s%ld.%03ld\r\n", i + 1,
+                (long)r.cal[i].zero_counts, k < 0 ? "-" : "", m / 1000, m % 1000);
+        }
+    }
+}
+
+void storage_hex(const app_t *a, char *out, size_t n)
+{
+    out[0] = 0;
+    if (!a->store) { add(out, n, "no EEPROM\r\n"); return; }
+    for (int page = 0; page < 2; page++) {
+        uint8_t b[sizeof(record_t)];
+        a->store->read(page, b, sizeof b);
+        add(out, n, "page %d\r\n", page);
+        for (size_t i = 0; i < sizeof b; i++) {
+            if (i % 16 == 0) add(out, n, "%03X:", (unsigned)i);
+            add(out, n, " %02X", (unsigned)b[i]);
+            if (i % 16 == 15 || i == sizeof b - 1) add(out, n, "\r\n");
+        }
+    }
 }

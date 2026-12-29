@@ -4,6 +4,7 @@
  */
 #ifndef APP_H
 #define APP_H
+#include <stddef.h>
 #include "ads1232.h"
 #include "scale.h"
 
@@ -15,6 +16,12 @@
  * gain    : 1, 2, 64 or 128
  * sps     : 10 or 80
  */
+/** Filter presets selected by "filter n", taps x stages, fastest first. */
+#define APP_PRESETS 5
+extern const struct filter_preset { int taps, stages; } app_presets[APP_PRESETS];
+/** Write the filter as "0(3x4)", or "custom(16x2)" if it is not a preset. */
+void app_filter_name(int taps, int stages, char *out, size_t n);
+
 typedef struct storage_io storage_io_t;   /* defined in storage.h */
 
 typedef struct {
