@@ -52,9 +52,16 @@ cal 2000
 w
 ```
 
-On hardware, use a known test mass and wait for a stable reading before each
-calibration step. `cal` saves calibration automatically when storage is
-available; check the response for `save failed`.
+On hardware, use a known test mass and wait for a stable, unsaturated reading
+before each calibration step. `zero` stages the empty-platform reading without
+changing the current calibration. While calibration is pending, `w` reports
+`calibration pending` and `z`/`t` operations are refused. `cal` saves and
+activates the new calibration only after both steps succeed. If saving fails,
+the previous calibration remains active in memory and the staged zero can be
+retried. Use `cal cancel` to abandon the staged zero, or restart to reload the
+newest valid flash record. Without storage, `cal` reports that it was not saved.
+An ADC fault or rate change invalidates a staged zero; repeat `zero` before
+`cal`.
 
 ## STM32 build
 
@@ -88,14 +95,15 @@ RS-485 transceiver is not used. The protocol is plain text, not Modbus.
 | Command | Action |
 | --- | --- |
 | `b`, `w` | Show raw/filtered counts or net weight and status. |
-| `zero`, `cal <grams>` | Set calibration zero, then calibrate with a known mass. |
+| `zero`, `cal <grams>`, `cal cancel` | Stage calibration zero, calibrate with a known mass, or cancel. |
 | `z` | Set operating zero within the configured range. |
 | `t`, `t <grams>` | Toggle weighed tare or set preset tare; `t 0` clears preset tare. |
 | `ch 1`, `ch 2` | Select the input channel. |
+| `lock`, `unlock` | Save a lock on the selected channel, or unlock it. |
 | `gain 1\|2\|64\|128` | Set ADC gain; changing gain clears calibration. |
 | `rate 10\|80` | Set ADC samples per second. |
 | `stream b\|w\|both` | Report counts, weight, or both every 250 ms. |
-| `stream raw` | Send `number,counts` for every conversion; a gap in the numbers means lost samples. |
+| `stream raw` | Send numbered counts read by the firmware; a gap indicates dropped queued samples. |
 | `stream off` | Stop continuous reporting. |
 | `filter 0..4`, `filter <taps> <stages>` | Select a preset or custom moving-average filter. |
 | `info`, `help` | Show settings or command help. |
@@ -105,9 +113,29 @@ RS-485 transceiver is not used. The protocol is plain text, not Modbus.
 
 The defaults are 15 kg capacity, 5 g division, gain 128, 80 samples/s and a
 four-stage, three-tap filter. Adjust [inc/config.h](inc/config.h) and rebuild
-as needed. Channel selection is available through the console; the firmware
-does not enforce a fixed single-channel configuration.
-Streaming stops on reset. Long replies such as `x` and `n` can delay sampling.
+as needed. Channel selection remains available until `lock` saves the current
+channel. While locked, selecting the other channel and restoring defaults are
+refused; `unlock` must be saved first. The saved channel is selected while the
+ADC is powered down, before it starts converting. `info` shows the lock state
+and the newest valid saved record's format version (`ver=none` if there is none).
+If a nonempty saved record is invalid, the channel is locked and weighing is
+disabled. After inspecting the storage error, `unlock yes` explicitly accepts
+the newest valid record; if neither record is valid, it resets the stored
+settings and calibration. Existing version-2 calibration records are restored
+unlocked and upgraded on the next save.
+Streaming stops on reset. UART output uses a 512-byte interrupt-driven circular
+buffer. If it fills, output is held until space is available and a warning is
+sent; commands may be delayed. A stalled transmitter stops streaming and
+reports a timeout if transmission recovers. Flash operations can still delay
+sampling, and raw-stream numbers cannot reveal ADC conversions missed before
+the firmware reads them.
+
+Commands are limited to 31 printable characters. An overlong line is discarded
+with `err, command too long`. On receive-buffer overflow or UART overrun, the
+firmware discards buffered input and waits for a clean line ending before
+reporting `err, uart receive overrun`. If no error appears, send Enter; retry
+the command after the error.
+Buffered commands around the overrun may also need to be retried.
 
 ## Zero and storage behavior
 

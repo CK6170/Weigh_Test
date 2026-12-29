@@ -137,20 +137,29 @@ bool scale_overload(const scale_t *s)
 }
 
 /**
- * Calibration zero: record the empty platform. First step of calibration.
- * Also clears the operating zero and the tare.
- * @return false if the reading is not stable
+ * Stage the empty-platform reading without changing the active calibration.
  */
 bool scale_zero(scale_t *s)
 {
-    if (!scale_stable(s)) return false;
+    if (s->calibration_pending) s->calibration_zero_valid = false;
+    if (!scale_stable(s) || scale_saturated(s)) return false;
     reset_tracking(s);
-    s->zero_counts = scale_counts(s);
-    s->zero_offset = 0;
-    s->zero_ref = 0;
-    s->tare_g = 0;
-    s->preset_tare = false;
+    s->calibration_zero = scale_counts(s);
+    s->calibration_pending = true;
+    s->calibration_zero_valid = true;
     return true;
+}
+
+void scale_cancel_calibration(scale_t *s)
+{
+    s->calibration_pending = false;
+    s->calibration_zero_valid = false;
+    reset_tracking(s);
+}
+
+void scale_invalidate_calibration_zero(scale_t *s)
+{
+    if (s->calibration_pending) s->calibration_zero_valid = false;
 }
 
 /**
@@ -250,22 +259,31 @@ bool scale_preset_tare(scale_t *s, int32_t g)
 }
 
 /**
- * Span calibration with a known weight on the platform. Call scale_zero()
- * on the empty platform first.
- * @param known_g weight on the platform in grams
- * @return false if unstable, saturated, or the load changed the reading
- *         by less than 1000 counts
+ * Prepare the new calibration without changing the active one.
  */
-bool scale_calibrate(scale_t *s, int32_t known_g)
+bool scale_prepare_calibration(const scale_t *s, int32_t known_g,
+                               scale_calibration_t *cal)
 {
-    if (known_g <= 0 || !scale_stable(s)) return false;
+    if (!s->calibration_pending || !s->calibration_zero_valid ||
+        known_g <= 0 || !scale_stable(s)) return false;
     if (scale_saturated(s)) return false;
-    int32_t d = scale_counts(s) - s->zero_counts;
+    int32_t d = scale_counts(s) - s->calibration_zero;
     if (d > -1000 && d < 1000) return false;     /* no real load */
+    cal->zero_counts = s->calibration_zero;
+    cal->counts_per_g = (float)d / (float)known_g;
+    return true;
+}
+
+void scale_apply_calibration(scale_t *s, const scale_calibration_t *cal)
+{
     reset_tracking(s);
-    s->counts_per_g = (float)d / (float)known_g; /* sign handles reversed wiring */
+    s->zero_counts = cal->zero_counts;
+    s->counts_per_g = cal->counts_per_g;
     s->calibrated = true;
     s->zero_offset = 0;
     s->zero_ref = 0;
-    return true;
+    s->tare_g = 0;
+    s->preset_tare = false;
+    s->calibration_pending = false;
+    s->calibration_zero_valid = false;
 }

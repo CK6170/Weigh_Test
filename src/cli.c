@@ -12,9 +12,9 @@
 
 static const char HELP[] =
     "b (brut counts) | w | z | t (again clears) | t <grams> (preset)\r\n"
-    "calibration: zero, then cal <grams> (saved automatically)\r\n"
+    "calibration: zero, then cal <grams> | cal cancel\r\n"
     "save | defaults yes | x (eeprom) | n (eeprom hex)\r\n"
-    "ch 1|2 | gain 1|2|64|128 | rate 10|80 | info\r\n"
+    "ch 1|2 | lock | unlock | gain 1|2|64|128 | rate 10|80 | info\r\n"
     "stream b|w|both (every 250 ms) | stream raw (every sample) | stream off\r\n"
     "filter 0..4 (0=3x4 1=4x3 2=6x2 3=4x4 4=8x4) | filter <taps> <stages>\r\n";
 
@@ -25,6 +25,10 @@ static void show(const app_t *a, int weight, char *out, size_t n)
     int ch = a->ch + 1;
     if (a->adc_fault)
         snprintf(out, n, "ch%d adc error\r\n", ch);
+    else if (a->storage_fault)
+        snprintf(out, n, "ch%d storage error, unlock yes to recover\r\n", ch);
+    else if (weight && s->calibration_pending)
+        snprintf(out, n, "ch%d calibration pending\r\n", ch);
     else if (!s->n)
         snprintf(out, n, "ch%d no data yet\r\n", ch);
     else if (!weight)
@@ -116,34 +120,105 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
         return;
     }
     if (!strcmp(cmd, "info")) {
-        char name[24];
+        char name[24], ver[6];
+        uint16_t version;
         app_filter_name(a->taps, a->stages, name, sizeof name);
-        snprintf(out, n, "ch=%d gain=%d rate=%d filter=%s adc=%s\r\n",
-                 a->ch + 1, a->gain, a->sps, name, a->adc_fault ? "error" : "ok");
+        if (storage_active_version(a, &version))
+            snprintf(ver, sizeof ver, "%u", (unsigned)version);
+        else
+            strcpy(ver, "none");
+        snprintf(out, n, "ch=%d lock=%s storage=%s ver=%s gain=%d rate=%d filter=%s adc=%s\r\n",
+                 a->ch + 1, a->channel_locked ? "on" : "off",
+                 a->storage_fault ? "error" : "ok", ver, a->gain, a->sps,
+                 name, a->adc_fault ? "error" : "ok");
         return;
     }
-    if (!strcmp(cmd, "z"))         ok = scale_rezero(s);
+    if (!strcmp(cmd, "lock") || !strcmp(cmd, "unlock")) {
+        bool locked = !strcmp(cmd, "lock");
+        if (a->storage_fault && (locked || strcmp(p1, "yes") || p2[0])) {
+            snprintf(out, n, "err storage invalid, type unlock yes to recover\r\n");
+            return;
+        } else if (!a->storage_fault && p1[0]) {
+            snprintf(out, n, "err, type %s\r\n", cmd);
+            return;
+        }
+        if (!a->store) {
+            snprintf(out, n, "err %s ch%d, no storage\r\n", cmd, a->ch + 1);
+        } else if (!(a->storage_fault ? storage_recover_unlock(a) :
+                     storage_save_lock(a, locked))) {
+            snprintf(out, n, "err %s ch%d, save failed\r\n", cmd, a->ch + 1);
+        } else {
+            a->channel_locked = locked;
+            a->storage_fault = false;
+            snprintf(out, n, "ok %s ch%d, saved\r\n", cmd, a->ch + 1);
+        }
+        return;
+    }
+    if (a->storage_fault) {
+        snprintf(out, n, "err storage invalid, type unlock yes to recover\r\n");
+        return;
+    }
+    if (!strcmp(cmd, "cal") && !strcmp(p1, "cancel") && !p2[0]) {
+        if (!s->calibration_pending)
+            snprintf(out, n, "err cal ch%d, no calibration pending\r\n", a->ch + 1);
+        else {
+            scale_cancel_calibration(s);
+            snprintf(out, n, "ok cal cancelled ch%d\r\n", a->ch + 1);
+        }
+        return;
+    }
+    if (!strcmp(cmd, "cal")) {
+        scale_calibration_t cal;
+        if (s->calibration_pending && !s->calibration_zero_valid) {
+            snprintf(out, n, "err cal ch%d, repeat zero\r\n", a->ch + 1);
+            return;
+        }
+        if (!has || v <= 0 || v > CAPACITY_G ||
+            !scale_prepare_calibration(s, (int32_t)v, &cal)) {
+            snprintf(out, n, "err cal ch%d\r\n", a->ch + 1);
+            return;
+        }
+        if (a->store && !storage_save_calibration(a, &cal)) {
+            snprintf(out, n, "err cal ch%d, save failed\r\n", a->ch + 1);
+            return;
+        }
+        scale_apply_calibration(s, &cal);
+        a->initial_zero[a->ch] = INITIAL_ZERO_NONE;
+        snprintf(out, n, "ok cal ch%d%s\r\n", a->ch + 1,
+                 a->store ? ", saved" : ", not saved (no storage)");
+        return;
+    }
+    if (!strcmp(cmd, "z"))         ok = !s->calibration_pending && scale_rezero(s);
     else if (!strcmp(cmd, "zero")) ok = scale_zero(s);
     else if (!strcmp(cmd, "t")) {
         /* no weighed tare before the initial zero is done */
         bool zeroed = a->initial_zero[a->ch] == INITIAL_ZERO_NONE ||
                       a->initial_zero[a->ch] == INITIAL_ZERO_DONE;
-        if (!p1[0]) ok = zeroed && scale_tare(s);
-        else ok = has && v >= 0 && v <= CAPACITY_G && scale_preset_tare(s, (int32_t)v);
+        if (!p1[0]) ok = !s->calibration_pending && zeroed && scale_tare(s);
+        else ok = !s->calibration_pending && has && v >= 0 && v <= CAPACITY_G &&
+                  scale_preset_tare(s, (int32_t)v);
     }
-    else if (!strcmp(cmd, "cal"))
-        ok = has && v > 0 && v <= CAPACITY_G && scale_calibrate(s, (int32_t)v);
     else if (!strcmp(cmd, "save")) ok = storage_save(a);
     else if (!strcmp(cmd, "defaults")) {
         /* factory settings, calibration erased */
         if (strcmp(p1, "yes")) { snprintf(out, n, "type: defaults yes\r\n"); return; }
+        if (a->channel_locked) {
+            snprintf(out, n, "err defaults ch%d, unlock first\r\n", a->ch + 1);
+            return;
+        }
         app_set_channel(a, LC_CHANNEL);
         app_set_filter(a, FILTER_TAPS, FILTER_STAGES);
         app_set_rate(a, ADC_SPS);
         app_set_gain(a, ADC_GAIN);
         ok = !a->store || storage_save(a);
     }
-    else if (!strcmp(cmd, "ch"))   ok = has && app_set_channel(a, (int)v);
+    else if (!strcmp(cmd, "ch")) {
+        if (has && (v == 1 || v == 2) && a->channel_locked && v != a->ch + 1) {
+            snprintf(out, n, "err ch ch%d, channel locked\r\n", a->ch + 1);
+            return;
+        }
+        ok = has && (v == 1 || v == 2) && app_set_channel(a, (int)v);
+    }
     else if (!strcmp(cmd, "rate")) ok = has && app_set_rate(a, (int)v);
     else if (!strcmp(cmd, "gain")) {
         ok = has && app_set_gain(a, (int)v);
@@ -160,13 +235,8 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
     }
     else { snprintf(out, n, "err, type help\r\n"); return; }
 
-    if (ok && (!strcmp(cmd, "z") || !strcmp(cmd, "zero") || !strcmp(cmd, "cal")))
+    if (ok && !strcmp(cmd, "z"))
         a->initial_zero[a->ch] = INITIAL_ZERO_NONE;
 
-    /* calibration changes are saved at once */
-    const char *note = "";
-    if (ok && a->store && (!strcmp(cmd, "cal") || (!strcmp(cmd, "zero") && s->calibrated)))
-        note = storage_save(a) ? ", saved" : ", save failed";
-
-    snprintf(out, n, "%s %s ch%d%s\r\n", ok ? "ok" : "err", cmd, a->ch + 1, note);
+    snprintf(out, n, "%s %s ch%d\r\n", ok ? "ok" : "err", cmd, a->ch + 1);
 }

@@ -9,6 +9,11 @@
 #include <stdint.h>
 #include "config.h"
 
+typedef struct {
+    int32_t zero_counts;
+    float counts_per_g;
+} scale_calibration_t;
+
 /**
  * State of one weighing channel. Operating zero and tare are held in RAM.
  * The storage module can save and restore calibration.
@@ -37,6 +42,9 @@ typedef struct {
     bool    preset_tare;     /* tare was typed in, not weighed */
     int32_t last_raw;        /* latest unfiltered sample */
     bool    calibrated;
+    bool    calibration_pending;
+    bool    calibration_zero_valid;
+    int32_t calibration_zero;
     uint32_t track_ms;
     float   track_credit;
     int     track_direction;
@@ -55,11 +63,15 @@ bool    scale_center_zero(const scale_t *s);
 bool    scale_overload(const scale_t *s);
 int32_t scale_gross_g(const scale_t *s);
 int32_t scale_net_g(const scale_t *s);
-bool    scale_zero(scale_t *s);                      /* needs stable */
+bool    scale_zero(scale_t *s);                      /* stages calibration zero */
+void    scale_cancel_calibration(scale_t *s);
+void    scale_invalidate_calibration_zero(scale_t *s);
 bool    scale_rezero(scale_t *s);                    /* operating zero */
 bool    scale_initial_zero(scale_t *s);              /* startup range */
 void    scale_track_zero(scale_t *s, uint32_t now_ms);
 bool    scale_tare(scale_t *s);                      /* toggles: clears an active tare */
 bool    scale_preset_tare(scale_t *s, int32_t g);    /* 0 clears */
-bool    scale_calibrate(scale_t *s, int32_t known_g);/* needs stable */
+bool    scale_prepare_calibration(const scale_t *s, int32_t known_g,
+                                  scale_calibration_t *cal);
+void    scale_apply_calibration(scale_t *s, const scale_calibration_t *cal);
 #endif

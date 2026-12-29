@@ -20,12 +20,22 @@ struct storage_io {
 };
 
 /**
- * Remember the memory to use and apply the newest saved record.
- * Call after app_init(). @return false if there is none (defaults stay).
+ * Call once at startup: initialise the ADC on the saved channel, then restore
+ * saved settings.
+ * Returns false if no valid record exists; damaged records lock the channel.
  */
-bool storage_start(app_t *a, const storage_io_t *io);
+bool storage_start(app_t *a, const ads1232_io_t *adc, int default_channel,
+                   const storage_io_t *io);
 /** Save settings and calibration. @return false if writing or verifying fails. */
 bool storage_save(app_t *a);
+/** Save settings with a replacement calibration for the selected channel. */
+bool storage_save_calibration(app_t *a, const scale_calibration_t *cal);
+/** Save settings with the proposed channel-lock state. */
+bool storage_save_lock(app_t *a, bool locked);
+/** Save an unlocked recovery record and clear any remaining damaged page. */
+bool storage_recover_unlock(app_t *a);
+/** Get the newest valid saved record's version; false if no record exists. */
+bool storage_active_version(const app_t *a, uint16_t *version);
 /** Describe both pages field by field ("x" command). */
 void storage_describe(const app_t *a, char *out, size_t n);
 /** Hex dump of the record area of both pages ("n" command). */

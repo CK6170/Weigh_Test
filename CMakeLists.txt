@@ -24,4 +24,6 @@ target_compile_options(weigh.elf PRIVATE ${CPU} -Wall -ffunction-sections -fdata
 target_link_options(weigh.elf PRIVATE ${CPU}
   -T${CMAKE_SOURCE_DIR}/core/STM32F103C8_FLASH.ld
   --specs=nano.specs --specs=nosys.specs -Wl,--gc-sections,--print-memory-usage)
+set_property(TARGET weigh.elf APPEND PROPERTY LINK_DEPENDS
+  ${CMAKE_SOURCE_DIR}/core/STM32F103C8_FLASH.ld)
 target_link_libraries(weigh.elf PRIVATE m)

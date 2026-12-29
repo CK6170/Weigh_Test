@@ -47,6 +47,8 @@ typedef struct {
     scale_t scale[2];
     const storage_io_t *store;  /* NULL = nothing is saved */
     int ch;         /* selected channel: 0 = CH1, 1 = CH2 */
+    bool channel_locked;
+    bool storage_fault;
     int discard;
     int gain, sps;
     int taps, stages;  /* filter shape, applied to both channels */

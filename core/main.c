@@ -50,8 +50,7 @@ int main(void)
 #ifdef PINS_CONFIRMED
     board_gpio_init();
     board_uart_init();
-    app_init(&app, &board_io, LC_CHANNEL);
-    storage_start(&app, &board_flash);   /* last saved calibration and settings */
+    storage_start(&app, &board_io, LC_CHANNEL, &board_flash);
     /* Main loop. */
     board_watchdog_start();
     for (;;) {

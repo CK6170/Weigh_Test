@@ -9,9 +9,12 @@
 #include "cli.h"
 #include "storage.h"
 
+void test_uart(void);
+
 /* Simulated ADS1232 */
 static int32_t level[2] = { 8000, -3000 };
 static int sel, clk, pulses, reads[2], out_bit, fresh, offset_cals, g1, g0, fast;
+static int pdwn_high, a0_writes, a0_low_writes, a0_powered_changes;
 static uint32_t word, now;
 static int busy, adc_state;   /* 0 = working, 1 = silent, 2 = DOUT stuck low */
 
@@ -27,8 +30,14 @@ static void m_sclk(int v)
     }
     clk = v;
 }
-static void m_pdwn(int v) { (void)v; }
-static void m_a0(int v) { sel = v; }
+static void m_pdwn(int v) { pdwn_high = v; }
+static void m_a0(int v)
+{
+    a0_writes++;
+    if (!v) a0_low_writes++;
+    if (v != sel && pdwn_high) a0_powered_changes++;
+    sel = v;
+}
 static int  m_dout(void)
 {
     if (adc_state == 2) return 0;
@@ -47,12 +56,28 @@ static const ads1232_io_t io = { m_sclk, m_pdwn, m_a0, m_dout, m_delay, m_gain, 
 
 /* Fake flash; fail_write simulates a power cut in the middle of a save. */
 static uint8_t flash[2][STORAGE_PAGE_SIZE];
-static int fail_write;
+static int fail_write, wrong_valid_write, fail_erase_page = -1;
 static void f_read(int p, void *d, size_t n) { memcpy(d, flash[p], n); }
-static bool f_erase(int p) { memset(flash[p], 0xFF, sizeof flash[p]); return true; }
+static bool f_erase(int p)
+{
+    if (p == fail_erase_page) return false;
+    memset(flash[p], 0xFF, sizeof flash[p]);
+    return true;
+}
 static bool f_write(int p, const void *s, size_t n)
 {
     memcpy(flash[p], s, fail_write ? n / 2 : n);
+    if (wrong_valid_write) {
+        uint32_t crc = 0xffffffffu;
+        flash[p][n - 8] ^= 1;
+        for (size_t i = 0; i < n - 4; i++) {
+            crc ^= flash[p][i];
+            for (int bit = 0; bit < 8; bit++)
+                crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+        }
+        crc = ~crc;
+        memcpy(flash[p] + n - 4, &crc, sizeof crc);
+    }
     return !fail_write;
 }
 static const storage_io_t store = { f_read, f_erase, f_write };
@@ -88,7 +113,7 @@ int main(void)
     assert(cmd("help", "eeprom") && cmd("x", "no eeprom") && cmd("n", "no eeprom"));
     assert(cmd("zero", "ok"));
     level[0] = 2001000; run();
-    assert(cmd("cal 2000", "ok"));
+    assert(cmd("cal 2000", "not saved (no storage)"));
     assert(cmd("w", "net=2000 g"));
     assert(cmd("b", "last=2001000"));
     {
@@ -167,13 +192,11 @@ int main(void)
 
     /* calibrate, restart, and find everything again */
     memset(flash, 0xFF, sizeof flash);
-    app_init(&a, &io, 1);
-    assert(!storage_start(&a, &store));
+    assert(!storage_start(&a, &io, 1, &store));
     level[0] = 1000; run(); assert(cmd("zero", "ok"));
     level[0] = 2001000; run(); assert(cmd("cal 2000", "saved"));
     assert(cmd("filter 4", "ok") && cmd("rate 10", "ok") && cmd("save", "ok"));
-    app_init(&a, &io, 2);
-    assert(storage_start(&a, &store));
+    assert(storage_start(&a, &io, 2, &store));
     assert(a.ch == 0 && a.sps == 10 && a.taps == 8 && a.stages == 4 && a.gain == 128);
     assert(a.initial_zero[0] == INITIAL_ZERO_PENDING);
     for (int i = 0; i < 15; i++) { now += 12; app_poll(&a); }
@@ -186,29 +209,91 @@ int main(void)
     assert(cmd("w", "filter settling"));
     run();
 
-    /* an interrupted save keeps the previous record */
+    /* Calibration stages zero without changing or saving the active calibration. */
+    assert(cmd("cal 2000", "err"));
+    for (int sign = -1; sign <= 1; sign += 2) {
+        level[0] = sign < 0 ? -0x800000 : 0x7FFFFF;
+        run();
+        assert(cmd("zero", "err"));
+        assert(!a.scale[0].calibration_pending && a.scale[0].zero_counts == 1000);
+    }
+    level[0] = 101000; run();
+    assert(cmd("t 123", "ok"));
+    int32_t old_offset = a.scale[0].zero_offset, old_ref = a.scale[0].zero_ref;
+    assert(cmd("zero", "ok") && cmd("w", "calibration pending"));
+    assert(a.scale[0].calibrated && a.scale[0].zero_counts == 1000 &&
+           a.scale[0].counts_per_g == 1000.0f);
+    assert(a.scale[0].zero_offset == old_offset && a.scale[0].zero_ref == old_ref &&
+           a.scale[0].tare_g == 125 && a.scale[0].preset_tare);
+    assert(cmd("z", "err") && cmd("t", "err") && cmd("t 123", "err"));
+    {
+        char report[128];
+        assert(cmd("stream w", "ok")); now += CLI_STREAM_INTERVAL_MS;
+        assert(cli_stream_poll(&a, report, sizeof report) && strstr(report, "calibration pending"));
+        assert(cmd("stream off", "ok"));
+    }
+    assert(cmd("save", "ok"));             /* saves the old calibration */
+    assert(storage_start(&a, &io, 1, &store) && !a.scale[0].calibration_pending);
+    assert(a.scale[0].zero_counts == 1000 && a.scale[0].counts_per_g == 1000.0f);
+    run();
+
+    /* A failed calibration save keeps the old calibration and permits cancellation. */
+    assert(cmd("t 123", "ok"));
+    old_offset = a.scale[0].zero_offset; old_ref = a.scale[0].zero_ref;
+    assert(cmd("zero", "ok"));
+    level[0] = 0x7FFFFF; run();
+    assert(cmd("cal 2000", "err") && a.scale[0].calibration_zero_valid);
+    level[0] = 3101000; run();
     fail_write = 1;
-    assert(cmd("cal 2000", "save failed"));
+    assert(cmd("cal 2000", "err cal") && strstr(reply, "save failed"));
+    assert(a.scale[0].zero_counts == 1000 && a.scale[0].counts_per_g == 1000.0f);
+    assert(cmd("w", "calibration pending"));
     assert(cmd("filter 1", "ok") && cmd("save", "err"));
+    assert(cmd("cal cancel", "ok") && !a.scale[0].calibration_pending);
+    assert(a.scale[0].zero_offset == old_offset && a.scale[0].zero_ref == old_ref &&
+           a.scale[0].tare_g == 125 && a.scale[0].preset_tare);
     fail_write = 0;
-    app_init(&a, &io, 1);
-    assert(storage_start(&a, &store) && a.taps == 8);
+    assert(storage_start(&a, &io, 1, &store) && a.taps == 8);
+    assert(a.scale[0].zero_counts == 1000 && a.scale[0].counts_per_g == 1000.0f);
+    assert(a.channel_locked && a.storage_fault && cmd("unlock yes", "saved"));
+
+    /* A failed save can be retried; both values are activated and restored together. */
+    level[0] = 101000; run(); assert(cmd("zero", "ok"));
+    level[0] = 3101000; run();
+    fail_write = 1;
+    assert(cmd("cal 2000", "save failed") && a.scale[0].calibration_pending);
+    fail_write = 0;
+    assert(cmd("cal 2000", "saved"));
+    assert(a.scale[0].zero_counts == 101000 && a.scale[0].counts_per_g == 1500.0f);
+    assert(storage_start(&a, &io, 1, &store));
+    assert(a.scale[0].zero_counts == 101000 && a.scale[0].counts_per_g == 1500.0f);
+
+    /* ADC recovery, a rate change, or a failed re-zero requires a new zero. */
+    level[0] = 101000; run(); assert(cmd("zero", "ok"));
+    assert(cmd("rate 80", "ok")); run();
+    assert(cmd("cal 2000", "repeat zero") && cmd("zero", "ok"));
+    adc_state = 1; run(); run();
+    assert(a.adc_fault);
+    adc_state = 0; run();
+    assert(!a.adc_fault && cmd("w", "calibration pending"));
+    assert(cmd("cal 2000", "repeat zero") && cmd("zero", "ok"));
+    level[0] = 0x7FFFFF; run(); assert(cmd("zero", "err"));
+    level[0] = 3101000; run(); assert(cmd("cal 2000", "repeat zero"));
+    assert(cmd("cal cancel", "ok"));
 
     assert(cmd("defaults", "defaults yes"));
     assert(cmd("defaults yes", "ok"));
-    app_init(&a, &io, 1);
-    assert(storage_start(&a, &store) && a.sps == 80 && !a.scale[0].calibrated);
+    assert(storage_start(&a, &io, 1, &store) && a.sps == 80 && !a.scale[0].calibrated);
 
     /* EEPROM views and the signature */
     assert(cmd("x", "sig=0x4826") && strstr(reply, "active"));
-    assert(cmd("n", "000: 26 48 02 00"));
+    assert(cmd("n", "000: 26 48 03 00"));
     assert(strstr(reply, "010:"));
     assert(cmd("x", "zcal=") && strstr(reply, "factor=") && strstr(reply, "filter="));
     assert(cmd("filter 2", "ok") && cmd("info", "filter=2(6x2)"));
     assert(cmd("filter 16 2", "ok") && cmd("info", "filter=custom(16x2)"));
     flash[0][0] = flash[1][0] = 0;             /* damage the signature */
-    app_init(&a, &io, 1);
-    assert(!storage_start(&a, &store));
+    assert(!storage_start(&a, &io, 1, &store));
     assert(a.sps == 80 && a.taps == FILTER_TAPS && !a.scale[0].calibrated);
     assert(cmd("x", "bad signature"));
     assert(cmd("raw", "err") && cmd("tare", "err"));
@@ -292,8 +377,7 @@ int main(void)
     memset(flash, 0xFF, sizeof flash);
     a.store = &store;
     assert(storage_save(&a));
-    app_init(&a, &io, 1);
-    assert(storage_start(&a, &store));
+    assert(storage_start(&a, &io, 1, &store));
     level[0] = -0x800000; run();
     assert(a.initial_zero[0] == INITIAL_ZERO_PENDING && cmd("w", "adc saturated"));
     level[0] = 2252000; run();
@@ -307,8 +391,7 @@ int main(void)
     /* "z" and tracking are centred on the initial zero, not on zcal */
     {
         memset(flash, 0xFF, sizeof flash);
-        app_init(&a, &io, 1);
-        assert(!storage_start(&a, &store));
+        assert(!storage_start(&a, &io, 1, &store));
         level[0] = 1000; level[1] = 1000; run();
         assert(cmd("zero", "ok")); level[0] = 2001000; run(); assert(cmd("cal 2000", "ok"));
         assert(cmd("ch 2", "ok")); run(); assert(cmd("zero", "ok"));
@@ -316,8 +399,7 @@ int main(void)
         assert(cmd("save", "ok"));
         level[0] = 1000 + 1000000;                    /* 1000 g at power-up */
         level[1] = 1000 + 500000;
-        app_init(&a, &io, 1);
-        assert(storage_start(&a, &store));
+        assert(storage_start(&a, &io, 1, &store));
         run();
         assert(a.initial_zero[0] == INITIAL_ZERO_DONE && cmd("w", "net=0 g"));
         level[0] += 100000; run();                    /* +100 g: inside 2 % */
@@ -390,6 +472,124 @@ int main(void)
         assert(!a.adc_fault && cmd("w", "net=2000 g"));
     }
 
+    /* Staged zeros and cancellation are independent for each channel. */
+    app_init(&a, &io, 1);
+    level[0] = 1000; level[1] = -3000;
+    run(); assert(cmd("zero", "ok") && cmd("ch 2", "ok"));
+    run(); assert(cmd("zero", "ok") && cmd("ch 1", "ok"));
+    assert(cmd("w", "calibration pending") && cmd("cal cancel", "ok"));
+    assert(cmd("ch 2", "ok") && cmd("w", "calibration pending"));
+    assert(cmd("cal cancel", "ok") && cmd("w", "no data yet"));
+
+    /* A saved lock prevents channel changes, including during restart. */
+    memset(flash, 0xFF, sizeof flash);
+    assert(!storage_start(&a, &io, 1, &store));
+    assert(!a.channel_locked && !a.storage_fault);
+    assert(cmd("info", "ver=none"));
+    assert(cmd("ch 2", "ok") && cmd("lock", "saved"));
+    assert(a.channel_locked && cmd("info", "lock=on") && cmd("info", "ver=3"));
+    int saved_a0_writes = a0_writes;
+    assert(cmd("ch 1", "channel locked") && !app_set_channel(&a, 1));
+    assert(cmd("ch 2", "ok") && cmd("defaults yes", "unlock first"));
+    assert(a0_writes == saved_a0_writes && a.ch == 1);
+    run();
+    adc_state = 1; run(); run(); adc_state = 0; run();
+    assert(a0_writes == saved_a0_writes && a.channel_locked);
+
+    /* Simulate GPIO reset: the saved channel is selected before ADC power-up. */
+    sel = 0;
+    a0_writes = a0_low_writes = a0_powered_changes = 0;
+    assert(storage_start(&a, &io, 1, &store));
+    assert(a.channel_locked && a.ch == 1 && sel == 1);
+    assert(a0_writes == 1 && a0_low_writes == 0 && a0_powered_changes == 0);
+    fail_write = 1;
+    assert(cmd("unlock", "save failed") && a.channel_locked);
+    fail_write = 0;
+    assert(storage_start(&a, &io, 1, &store) && a.channel_locked && a.ch == 1 &&
+           a.storage_fault);
+    assert(cmd("unlock", "unlock yes"));
+    assert(cmd("unlock yes", "saved") && !a.channel_locked);
+    assert(cmd("ch 1", "ok"));
+    wrong_valid_write = 1;
+    assert(cmd("lock", "save failed") && !a.channel_locked);
+    wrong_valid_write = 0;
+    fail_write = 1;
+    assert(cmd("lock", "save failed") && !a.channel_locked);
+    fail_write = 0;
+    assert(cmd("lock extra", "err") && !a.channel_locked);
+    assert(cmd("lock", "saved") && a.channel_locked);
+    sel = 1;
+    a0_writes = a0_low_writes = a0_powered_changes = 0;
+    assert(storage_start(&a, &io, 2, &store) && a.channel_locked && a.ch == 0);
+    assert(a0_writes == 1 && a0_low_writes == 1 && a0_powered_changes == 0);
+    assert(cmd("unlock", "saved") && cmd("ch 2", "ok"));
+
+    app_init(&a, &io, 1);
+    assert(cmd("lock", "no storage") && !a.channel_locked && cmd("info", "ver=none"));
+
+    /* Existing version-2 calibration records migrate without losing calibration. */
+    {
+        static const uint8_t legacy[] = {
+            0x26, 0x48, 0x02, 0x00, 0x07, 0x00, 0x00, 0x00,
+            0x02, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00,
+            0x50, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00,
+            0x04, 0x00, 0x00, 0x00, 0xe8, 0x03, 0x00, 0x00,
+            0x00, 0x00, 0x7a, 0x44, 0x01, 0x00, 0x00, 0x00,
+            0x48, 0xf4, 0xff, 0xff, 0x00, 0x00, 0xfa, 0x43,
+            0x01, 0x00, 0x00, 0x00, 0x51, 0xe3, 0x58, 0xb9
+        };
+        memset(flash, 0xff, sizeof flash);
+        memcpy(flash[0], legacy, sizeof legacy);
+        assert(storage_start(&a, &io, 1, &store) && a.ch == 1 && !a.channel_locked);
+        assert(cmd("info", "ver=2"));
+        assert(a.scale[0].calibrated && a.scale[0].zero_counts == 1000 &&
+               a.scale[0].counts_per_g == 1000.0f);
+        assert(a.scale[1].calibrated && a.scale[1].zero_counts == -3000 &&
+               a.scale[1].counts_per_g == 500.0f);
+        assert(cmd("lock", "saved"));
+        assert(cmd("info", "ver=3"));
+        assert(storage_start(&a, &io, 1, &store) && a.channel_locked && a.ch == 1);
+        assert(a.scale[1].calibrated && a.scale[1].zero_counts == -3000 &&
+               a.scale[1].counts_per_g == 500.0f);
+        flash[1][12] ^= 1;
+        assert(storage_start(&a, &io, 1, &store) && a.storage_fault && a.channel_locked);
+        assert(cmd("info", "ver=2"));
+        level[1] = -3000; run();
+        assert(a.initial_zero[1] == INITIAL_ZERO_PENDING);
+        assert(cmd("unlock yes", "saved"));
+        run();
+        assert(a.initial_zero[1] == INITIAL_ZERO_DONE && a.scale[1].zero_counts == -3000);
+    }
+
+    /* A damaged newer lock record must not silently restore an unlocked channel. */
+    memset(flash, 0xff, sizeof flash);
+    assert(!storage_start(&a, &io, 1, &store));
+    assert(cmd("save", "ok") && cmd("ch 2", "ok") && cmd("lock", "saved"));
+    flash[1][12] ^= 1;
+    a0_powered_changes = 0;
+    assert(storage_start(&a, &io, 2, &store) && a.ch == 0 &&
+           a.channel_locked && a.storage_fault && !a0_powered_changes);
+    assert(cmd("w", "storage error") && cmd("ch 2", "storage invalid"));
+    assert(cmd("unlock yes", "saved") && !a.channel_locked && !a.storage_fault);
+
+    /* Damaged records fail closed until explicitly reset. */
+    flash[0][0] = flash[1][0] = 0;
+    assert(!storage_start(&a, &io, 1, &store));
+    assert(a.storage_fault && a.channel_locked);
+    assert(cmd("info", "storage=error") && cmd("w", "storage error"));
+    assert(cmd("ch 2", "storage invalid") && cmd("save", "storage invalid"));
+    assert(cmd("unlock", "unlock yes") && a.channel_locked);
+    fail_write = 1;
+    assert(cmd("unlock yes", "save failed") && a.channel_locked && a.storage_fault);
+    fail_write = 0;
+    fail_erase_page = 1;
+    assert(cmd("unlock yes", "save failed") && a.channel_locked && a.storage_fault);
+    fail_erase_page = -1;
+    assert(storage_start(&a, &io, 1, &store) && a.channel_locked && a.storage_fault);
+    assert(cmd("unlock yes", "saved") && !a.channel_locked && !a.storage_fault);
+    assert(storage_start(&a, &io, 1, &store) && !a.channel_locked && !a.storage_fault);
+
+    test_uart();
     puts("all tests passed");
     return 0;
 }

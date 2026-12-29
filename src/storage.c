@@ -8,17 +8,29 @@
 #include <string.h>
 #include "storage.h"
 
-#define VERSION 2u            /* change when the record layout changes */
+#define VERSION 3u
+#define LEGACY_VERSION 2u
 
 typedef struct {
     uint16_t signature, version;
     uint32_t seq;
     int32_t  channel, gain, sps, taps, stages;
     struct { int32_t zero_counts; float counts_per_g; int32_t calibrated; } cal[2];
+    uint32_t crc;
+} legacy_record_t;
+
+typedef struct {
+    uint16_t signature, version;
+    uint32_t seq;
+    int32_t  channel, gain, sps, taps, stages;
+    struct { int32_t zero_counts; float counts_per_g; int32_t calibrated; } cal[2];
+    int32_t locked;
     uint32_t crc;             /* last, so an interrupted write is detected */
 } record_t;
 
 _Static_assert(sizeof(record_t) <= STORAGE_PAGE_SIZE, "record too large");
+_Static_assert(offsetof(record_t, locked) == offsetof(legacy_record_t, crc),
+               "legacy record layout changed");
 
 /* CRC-32 (polynomial 0xEDB88320) */
 static uint32_t crc32(const void *data, size_t n)
@@ -35,8 +47,21 @@ static uint32_t crc32(const void *data, size_t n)
 static bool load_page(const storage_io_t *io, int page, record_t *r)
 {
     io->read(page, r, sizeof *r);
-    return r->signature == STORAGE_SIGNATURE && r->version == VERSION &&
-           r->crc == crc32(r, offsetof(record_t, crc));
+    if (r->signature != STORAGE_SIGNATURE) return false;
+    if (r->version == LEGACY_VERSION) {
+        legacy_record_t old;
+        memcpy(&old, r, sizeof old);
+        if (old.crc != crc32(&old, offsetof(legacy_record_t, crc))) return false;
+        r->locked = 0;
+        r->crc = old.crc;
+    } else if (r->version != VERSION ||
+               r->crc != crc32(r, offsetof(record_t, crc))) return false;
+    return (r->channel == 1 || r->channel == 2) &&
+           (r->locked == 0 || r->locked == 1) &&
+           (r->gain == 1 || r->gain == 2 || r->gain == 64 || r->gain == 128) &&
+           (r->sps == 10 || r->sps == 80) &&
+           r->taps >= 1 && r->taps <= FILTER_MAX_TAPS &&
+           r->stages >= 1 && r->stages <= FILTER_MAX_STAGES;
 }
 
 /* @return page holding the newest valid record (copied to r), or -1. */
@@ -53,18 +78,46 @@ static int newest(const storage_io_t *io, record_t *r)
     return found;
 }
 
-bool storage_start(app_t *a, const storage_io_t *io)
+bool storage_active_version(const app_t *a, uint16_t *version)
 {
     record_t r;
+    if (!a->store || newest(a->store, &r) < 0) return false;
+    *version = r.version;
+    return true;
+}
+
+static bool page_blank(const storage_io_t *io, int page)
+{
+    uint8_t bytes[sizeof(record_t)];
+    io->read(page, bytes, sizeof bytes);
+    for (size_t i = 0; i < sizeof bytes; i++)
+        if (bytes[i] != 0xff) return false;
+    return true;
+}
+
+bool storage_start(app_t *a, const ads1232_io_t *adc, int default_channel,
+                   const storage_io_t *io)
+{
+    record_t r;
+    bool found = newest(io, &r) >= 0;
+    bool damaged = false;
+    for (int page = 0; page < 2; page++) {
+        record_t check;
+        if (!load_page(io, page, &check) && !page_blank(io, page)) damaged = true;
+    }
+    app_init(a, adc, found ? r.channel : default_channel);
     a->store = io;
-    if (newest(io, &r) < 0) return false;
+    if (!found) {
+        if (damaged) a->channel_locked = a->storage_fault = true;
+        return false;
+    }
 
     /* settings first: changing the gain clears the calibration */
     app_set_gain(a, r.gain);
     app_set_rate(a, r.sps);
     app_set_filter(a, r.taps, r.stages);
-    app_set_channel(a, r.channel);
-    if (a->gain != r.gain) return false;     /* calibration would not match */
+    a->channel_locked = r.locked != 0 || damaged;
+    a->storage_fault = damaged;
 
     for (int i = 0; i < 2; i++) {
         float k = r.cal[i].counts_per_g;
@@ -79,7 +132,7 @@ bool storage_start(app_t *a, const storage_io_t *io)
     return true;
 }
 
-bool storage_save(app_t *a)
+static bool save(app_t *a, const scale_calibration_t *cal, bool locked)
 {
     if (!a->store) return false;
     record_t old, r, check;
@@ -94,17 +147,43 @@ bool storage_save(app_t *a)
     r.sps = a->sps;
     r.taps = a->taps;
     r.stages = a->stages;
+    r.locked = locked;
     for (int i = 0; i < 2; i++) {
         r.cal[i].zero_counts = a->scale[i].zero_counts;
         r.cal[i].counts_per_g = a->scale[i].counts_per_g;
         r.cal[i].calibrated = a->scale[i].calibrated;
+    }
+    if (cal) {
+        r.cal[a->ch].zero_counts = cal->zero_counts;
+        r.cal[a->ch].counts_per_g = cal->counts_per_g;
+        r.cal[a->ch].calibrated = true;
     }
     r.crc = crc32(&r, offsetof(record_t, crc));
 
     int target = page == 0 ? 1 : 0;          /* never the newest good page */
     if (!a->store->erase(target)) return false;
     if (!a->store->write(target, &r, sizeof r)) return false;
-    return load_page(a->store, target, &check) && check.seq == r.seq;
+    return load_page(a->store, target, &check) && !memcmp(&check, &r, sizeof r);
+}
+
+bool storage_save(app_t *a) { return save(a, NULL, a->channel_locked); }
+
+bool storage_save_calibration(app_t *a, const scale_calibration_t *cal)
+{
+    return save(a, cal, a->channel_locked);
+}
+
+bool storage_save_lock(app_t *a, bool locked) { return save(a, NULL, locked); }
+
+bool storage_recover_unlock(app_t *a)
+{
+    if (!storage_save_lock(a, false)) return false;
+    for (int page = 0; page < 2; page++) {
+        record_t r;
+        if (!load_page(a->store, page, &r) && !page_blank(a->store, page) &&
+            !a->store->erase(page)) return false;
+    }
+    return true;
 }
 
 /* snprintf that appends to out and never overruns it */
@@ -128,15 +207,15 @@ void storage_describe(const app_t *a, char *out, size_t n)
         add(out, n, "page %d: sig=0x%04x ", page, (unsigned)r.signature);
         if (!ok) {
             add(out, n, "%s\r\n", r.signature != STORAGE_SIGNATURE ? "bad signature" :
-                r.version != VERSION ? "old version" : "bad crc");
+                r.version != VERSION && r.version != LEGACY_VERSION ? "old version" : "bad crc");
             continue;
         }
         add(out, n, "ver=%u seq=%lu crc=0x%08lx%s\r\n", (unsigned)r.version,
             (unsigned long)r.seq, (unsigned long)r.crc, page == active ? " active" : "");
         char name[24];
         app_filter_name((int)r.taps, (int)r.stages, name, sizeof name);
-        add(out, n, "  ch=%ld gain=%ld rate=%ld filter=%s\r\n", (long)r.channel,
-            (long)r.gain, (long)r.sps, name);
+        add(out, n, "  ch=%ld lock=%s gain=%ld rate=%ld filter=%s\r\n", (long)r.channel,
+            r.locked ? "on" : "off", (long)r.gain, (long)r.sps, name);
         for (int i = 0; i < 2; i++) {
             if (!r.cal[i].calibrated) {
                 add(out, n, "  ch%d not calibrated\r\n", i + 1);

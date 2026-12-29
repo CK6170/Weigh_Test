@@ -77,43 +77,129 @@ void board_gpio_init(void)
 static UART_HandleTypeDef uart;
 static volatile uint8_t rx[128];
 static volatile uint32_t rx_head, rx_tail;
-static char stream_out[256];
-static size_t stream_len, stream_pos;
-static uint32_t stream_started_ms;
+typedef enum {
+    RX_NORMAL, RX_DISCARD, RX_BOUNDARY, RX_WAIT_BOUNDARY
+} rx_state_t;
+static volatile rx_state_t rx_state;
+static volatile bool rx_boundary_notice;
+static bool rx_error_notice;
+static volatile uint8_t tx[512];
+static volatile uint32_t tx_head, tx_tail;
+static const char *tx_pending;
+static size_t tx_pos;
+static bool tx_full_notice, tx_timeout_notice, tx_notice_active, tx_timed_out;
+static uint32_t tx_last_tail, tx_last_progress_ms;
 
-/* Store one received byte. Bytes are dropped if the buffer is full. */
+/* RX is written by the interrupt; TX is written by the main loop. */
 void USART3_IRQHandler(void)
 {
     uint32_t sr = USART3->SR;
     if (sr & (USART_SR_RXNE | USART_SR_ORE)) {
         uint8_t c = (uint8_t)USART3->DR;       /* also clears overrun */
-        if (rx_head - rx_tail < sizeof rx) rx[rx_head++ % sizeof rx] = c;
+        bool end = c == '\r' || c == '\n';
+        if (sr & USART_SR_ORE) rx_state = RX_DISCARD; /* DR may predate the lost byte */
+        else if (rx_state == RX_NORMAL) {
+            if (rx_head - rx_tail < sizeof rx) {
+                uint32_t head = rx_head;
+                rx[head % sizeof rx] = c;
+                rx_head = head + 1;
+            } else rx_state = end ? RX_BOUNDARY : RX_DISCARD;
+        } else if (rx_state == RX_WAIT_BOUNDARY) {
+            if (end) {
+                rx_state = RX_NORMAL;
+                rx_boundary_notice = true;
+            }
+        } else rx_state = end ? RX_BOUNDARY : RX_DISCARD;
+    }
+    if ((sr & USART_SR_TXE) && (USART3->CR1 & USART_CR1_TXEIE)) {
+        if (tx_tail != tx_head) USART3->DR = tx[tx_tail++ % sizeof tx];
+        else __HAL_UART_DISABLE_IT(&uart, UART_IT_TXE);
     }
 }
 
-/* Send a string and wait until it has left. */
-static void uart_send(const char *s)
+/* Retain the remainder of a reply until the interrupt frees buffer space. */
+static bool uart_queue_pending(void)
 {
-    HAL_UART_Transmit(&uart, (const uint8_t *)s, (uint16_t)strlen(s), 100);
-}
-
-/* Send periodic reports incrementally so ADC polling continues between bytes. */
-static bool uart_stream_busy(app_t *a)
-{
-    if (!stream_len) return false;
-    if (stream_pos < stream_len && (uart.Instance->SR & USART_SR_TXE))
-        uart.Instance->DR = (uint8_t)stream_out[stream_pos++];
-    if (stream_pos == stream_len && (uart.Instance->SR & USART_SR_TC)) {
-        stream_len = 0;
+    bool was_idle = tx_head == tx_tail;
+    while (tx_pending[tx_pos] && tx_head - tx_tail < sizeof tx) {
+        uint32_t head = tx_head;
+        tx[head % sizeof tx] = (uint8_t)tx_pending[tx_pos++];
+        tx_head = head + 1;
+    }
+    if (was_idle && tx_head != tx_tail) {
+        tx_last_tail = tx_tail;
+        tx_last_progress_ms = HAL_GetTick();
+        tx_timed_out = false;
+    }
+    if (tx_head != tx_tail) __HAL_UART_ENABLE_IT(&uart, UART_IT_TXE);
+    if (tx_pending[tx_pos]) {
+        if (!tx_notice_active) tx_full_notice = true;
         return false;
     }
-    if (HAL_GetTick() - stream_started_ms >= 100u) {
-        stream_len = 0;
-        a->stream_mode = CLI_STREAM_OFF;
-        uart_send("err stream transmit timeout\r\n");
-        return false;
-    }
+    tx_pending = NULL;
+    tx_pos = 0;
+    tx_notice_active = false;
     return true;
+}
+
+static bool uart_pump(void)
+{
+    for (;;) {
+        if (!tx_pending) {
+            if (rx_error_notice) {
+                rx_error_notice = false;
+                tx_pending = "err, uart receive overrun\r\n";
+            } else if (tx_timeout_notice) {
+                tx_timeout_notice = false;
+                tx_pending = "err uart transmit timeout\r\n";
+            } else if (tx_full_notice) {
+                tx_full_notice = false;
+                tx_pending = "warning tx buffer full, output delayed\r\n";
+            } else return true;
+            tx_notice_active = true;
+        }
+        if (!uart_queue_pending()) return false;
+    }
+}
+
+/* Resume only at a boundary that cannot be followed by a discarded prefix. */
+static void uart_rx_recover(unsigned *len, bool *line_overflow)
+{
+    if (rx_state != RX_DISCARD && rx_state != RX_BOUNDARY && !rx_boundary_notice)
+        return;
+    HAL_NVIC_DisableIRQ(USART3_IRQn);
+    if (rx_state == RX_DISCARD || rx_state == RX_BOUNDARY) {
+        rx_tail = rx_head;
+        *len = 0;
+        *line_overflow = false;
+        rx_boundary_notice = false;
+        if (rx_state == RX_BOUNDARY) {
+            rx_state = RX_NORMAL;
+            rx_error_notice = true;
+        } else {
+            rx_state = RX_WAIT_BOUNDARY;
+            rx_error_notice = false;
+        }
+    } else if (rx_boundary_notice) {
+        rx_boundary_notice = false;
+        rx_error_notice = true;
+    }
+    HAL_NVIC_EnableIRQ(USART3_IRQn);
+}
+
+static void uart_check_progress(app_t *a)
+{
+    uint32_t now = HAL_GetTick();
+    uint32_t tail = tx_tail;
+    if (tail != tx_last_tail || tail == tx_head) {
+        tx_last_tail = tail;
+        tx_last_progress_ms = now;
+        tx_timed_out = false;
+    } else if (!tx_timed_out && now - tx_last_progress_ms >= 100u) {
+        tx_timed_out = true;
+        tx_timeout_notice = true;
+        a->stream_mode = CLI_STREAM_OFF;
+    }
 }
 
 /* Set up PB10/PB11, USART3 and the receive interrupt, then print a banner. */
@@ -137,10 +223,11 @@ void board_uart_init(void)
     HAL_UART_Init(&uart);
     __HAL_UART_ENABLE_IT(&uart, UART_IT_RXNE);
     HAL_NVIC_EnableIRQ(USART3_IRQn);
-    if (__HAL_RCC_GET_FLAG(RCC_FLAG_IWDGRST))
-        uart_send("\r\nrestarted by watchdog");
+    tx_pending = __HAL_RCC_GET_FLAG(RCC_FLAG_IWDGRST) ?
+        "\r\nrestarted by watchdog\r\nready, type help\r\n" :
+        "\r\nready, type help\r\n";
     __HAL_RCC_CLEAR_RESET_FLAGS();
-    uart_send("\r\nready, type help\r\n");
+    tx_last_progress_ms = HAL_GetTick();
 }
 
 /* Collect a line and run it. CR or LF ends a command. */
@@ -148,25 +235,41 @@ void board_uart_poll(app_t *a)
 {
     static char line[32];
     static unsigned len;
+    static bool line_overflow;
     static char out[768];
-    if (uart_stream_busy(a)) return;
-    while (rx_tail != rx_head) {
-        char c = (char)rx[rx_tail++ % sizeof rx];
+    uart_check_progress(a);
+    uart_rx_recover(&len, &line_overflow);
+    if (!uart_pump()) return;
+    while (rx_tail != rx_head && rx_state == RX_NORMAL && !rx_boundary_notice) {
+        uint32_t tail = rx_tail;
+        char c = (char)rx[tail % sizeof rx];
+        rx_tail = tail + 1;
         if (c == '\r' || c == '\n') {
+            if (line_overflow) {
+                len = 0;
+                line_overflow = false;
+                tx_pending = "err, command too long\r\n";
+                if (!uart_pump()) return;
+                continue;
+            }
             if (!len) continue;
             line[len] = 0; len = 0;
             cli_exec(a, line, out, sizeof out);
-            uart_send(out);
+            tx_pending = out;
+            if (!uart_pump()) return;
+        } else if (line_overflow) {
+            continue;
         } else if ((c == '\b' || c == 127) && len) {
             len--;
-        } else if (c >= ' ' && c < 127 && len < sizeof line - 1) {
-            line[len++] = c;
+        } else if (c >= ' ' && c < 127) {
+            if (len < sizeof line - 1) line[len++] = c;
+            else line_overflow = true;
         }
     }
-    if (cli_stream_poll(a, stream_out, sizeof stream_out)) {
-        stream_len = strlen(stream_out);
-        stream_pos = 0;
-        stream_started_ms = HAL_GetTick();
+    if (rx_state != RX_NORMAL || rx_boundary_notice) return;
+    if (cli_stream_poll(a, out, sizeof out)) {
+        tx_pending = out;
+        uart_pump();
     }
 }
 
@@ -178,7 +281,7 @@ static uint32_t page_addr(int page) { return STORE_ADDR + (uint32_t)page * STORA
 
 static void flash_read(int page, void *dst, size_t n)
 {
-    memcpy(dst, (const void *)page_addr(page), n);
+    memcpy(dst, (const void *)(uintptr_t)page_addr(page), n);
 }
 
 /* The CPU stalls while the flash is erased or programmed. */

@@ -25,11 +25,12 @@ static void restart_filter(app_t *a);
 
 /**
  * Select the load cell. Calibration, zero and tare are kept per channel.
- * @return false unless channel is 1 or 2
+ * @return false for an invalid channel or a change while locked
  */
 bool app_set_channel(app_t *a, int channel)
 {
     if (channel != 1 && channel != 2) return false;
+    if (a->channel_locked) return a->ch == channel - 1;
     if (a->ch != channel - 1) a->raw_out = a->raw_in;   /* old channel's samples */
     a->ch = channel - 1;
     ads1232_select(a->io, a->ch);
@@ -83,6 +84,7 @@ bool app_set_filter(app_t *a, int taps, int stages)
 bool app_set_rate(app_t *a, int sps)
 {
     if (sps != 10 && sps != 80) return false;
+    for (int i = 0; i < 2; i++) scale_invalidate_calibration_zero(&a->scale[i]);
     a->io->speed(sps == 80);
     a->sps = sps;
     restart_filter(a);
@@ -98,6 +100,8 @@ void app_init(app_t *a, const ads1232_io_t *io, int channel)
     a->io = io;
     a->store = NULL;
     a->ch = 0;
+    a->channel_locked = false;
+    a->storage_fault = false;
     a->initial_zero[0] = a->initial_zero[1] = INITIAL_ZERO_NONE;
     a->raw_in = a->raw_out = 0;
     a->stream_mode = CLI_STREAM_OFF;
@@ -107,10 +111,11 @@ void app_init(app_t *a, const ads1232_io_t *io, int channel)
     a->stages = FILTER_STAGES;
     scale_init(&a->scale[0]);
     scale_init(&a->scale[1]);
-    ads1232_power_up(io);
+    io->pdwn(0);
     if (!app_set_channel(a, channel)) app_set_channel(a, 1);
     app_set_rate(a, ADC_SPS);
     app_set_gain(a, ADC_GAIN);
+    ads1232_power_up(io);
 }
 
 /**
@@ -123,6 +128,7 @@ void app_poll(app_t *a)
         /* unsigned subtraction stays correct when the counter wraps */
         if (a->io->millis() - a->last_ms > ADC_TIMEOUT_MS) {
             a->adc_fault = true;       /* never keep showing an old weight */
+            for (int i = 0; i < 2; i++) scale_invalidate_calibration_zero(&a->scale[i]);
             restart_filter(a);
             ads1232_power_up(a->io);   /* try to recover */
             a->adc_cal = true;
@@ -140,6 +146,7 @@ void app_poll(app_t *a)
     /* DOUT must be high after the 25th clock; if not, the line is stuck */
     if (ads1232_ready(a->io)) {
         a->adc_fault = true;
+        for (int i = 0; i < 2; i++) scale_invalidate_calibration_zero(&a->scale[i]);
         restart_filter(a);
         return;
     }
@@ -151,6 +158,7 @@ void app_poll(app_t *a)
         if (a->raw_in - a->raw_out == RAW_QUEUE) a->raw_out++;   /* drop oldest */
         a->raw_q[a->raw_in++ % RAW_QUEUE] = raw;
     }
+    if (a->storage_fault || s->calibration_pending) return;
     /* Out of range is retried, so unloading the platform clears it. */
     initial_zero_state_t *iz = &a->initial_zero[a->ch];
     if (*iz == INITIAL_ZERO_PENDING || *iz == INITIAL_ZERO_OUT_OF_RANGE) {

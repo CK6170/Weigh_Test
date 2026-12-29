@@ -108,14 +108,26 @@ int main(void)
         fputs("err configuring input\n", stderr);
         return EXIT_FAILURE;
     }
-    app_init(&a, &io, LC_CHANNEL);
     memset(flash, 0xFF, sizeof flash);
     FILE *fp = fopen(FLASH_FILE, "rb");
     if (fp) {
-        if (fread(flash, sizeof flash, 1, fp) != 1) memset(flash, 0xFF, sizeof flash);
-        fclose(fp);
+        if (fread(flash, sizeof flash, 1, fp) != 1) {
+            fputs("err reading simulator storage\n", stderr);
+            fclose(fp);
+            return EXIT_FAILURE;
+        }
+        if (fclose(fp) != 0) {
+            perror("closing simulator storage");
+            return EXIT_FAILURE;
+        }
+    } else if (errno != ENOENT) {
+        perror("opening simulator storage");
+        return EXIT_FAILURE;
     }
-    puts(storage_start(&a, &store) ? "saved settings loaded" : "no saved settings, using defaults");
+    bool restored = storage_start(&a, &io, LC_CHANNEL, &store);
+    puts(a.storage_fault ? "storage error, channel locked; type unlock yes to recover" :
+         restored ? "saved settings loaded" :
+         "no saved settings, using defaults");
     puts("simulator: type help, load <grams>, adc off|low|on, exit");
     for (;;) {
         if (a.stream_mode == CLI_STREAM_OFF) {
