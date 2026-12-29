@@ -15,6 +15,7 @@ static const char HELP[] =
     "calibration: zero, then cal <grams> | cal cancel\r\n"
     "save | defaults yes | x (eeprom) | n (eeprom hex)\r\n"
     "ch 1|2 | lock | unlock | gain 1|2|64|128 | rate 10|80 | info\r\n"
+    "interval single|dual (saves; changing clears tare)\r\n"
     "stream b|w|both (every 250 ms) | stream raw (every sample) | stream off\r\n"
     "filter 0..4 (0=3x4 1=4x3 2=6x2 3=4x4 4=8x4) | filter <taps> <stages>\r\n";
 
@@ -27,6 +28,8 @@ static void show(const app_t *a, int weight, char *out, size_t n)
         snprintf(out, n, "ch%d adc error\r\n", ch);
     else if (a->storage_fault)
         snprintf(out, n, "ch%d storage error, unlock yes to recover\r\n", ch);
+    else if (weight && scale_saturated(s))
+        snprintf(out, n, "ch%d adc saturated\r\n", ch);
     else if (weight && s->calibration_pending)
         snprintf(out, n, "ch%d calibration pending\r\n", ch);
     else if (!s->n)
@@ -36,9 +39,6 @@ static void show(const app_t *a, int weight, char *out, size_t n)
                  ch, (long)s->last_raw, (long)scale_counts(s));
     else if (!s->calibrated)
         snprintf(out, n, "ch%d not calibrated\r\n", ch);
-    else if (a->initial_zero[a->ch] != INITIAL_ZERO_NONE &&
-             a->initial_zero[a->ch] != INITIAL_ZERO_DONE && scale_saturated(s))
-        snprintf(out, n, "ch%d adc saturated\r\n", ch);
     else if (a->initial_zero[a->ch] == INITIAL_ZERO_OUT_OF_RANGE)
         snprintf(out, n, "ch%d zero error, unload the platform\r\n", ch);
     else if (a->initial_zero[a->ch] == INITIAL_ZERO_PENDING)
@@ -127,9 +127,10 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
             snprintf(ver, sizeof ver, "%u", (unsigned)version);
         else
             strcpy(ver, "none");
-        snprintf(out, n, "ch=%d lock=%s storage=%s ver=%s gain=%d rate=%d filter=%s adc=%s\r\n",
+        snprintf(out, n, "ch=%d lock=%s storage=%s ver=%s interval=%s gain=%d rate=%d filter=%s adc=%s\r\n",
                  a->ch + 1, a->channel_locked ? "on" : "off",
-                 a->storage_fault ? "error" : "ok", ver, a->gain, a->sps,
+                 a->storage_fault ? "error" : "ok", ver,
+                 a->scale[0].dual_interval ? "dual" : "single", a->gain, a->sps,
                  name, a->adc_fault ? "error" : "ok");
         return;
     }
@@ -156,6 +157,27 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
     }
     if (a->storage_fault) {
         snprintf(out, n, "err storage invalid, type unlock yes to recover\r\n");
+        return;
+    }
+    if (!strcmp(cmd, "interval")) {
+        if (p2[0] || (strcmp(p1, "single") && strcmp(p1, "dual"))) {
+            snprintf(out, n, "err, type: interval single|dual\r\n");
+            return;
+        }
+        bool dual = !strcmp(p1, "dual");
+        bool changed = a->scale[0].dual_interval != dual;
+        bool staged = (a->scale[0].calibration_pending && a->scale[0].calibration_zero_valid) ||
+                      (a->scale[1].calibration_pending && a->scale[1].calibration_zero_valid);
+        if (!a->store)
+            snprintf(out, n, "err interval, no storage\r\n");
+        else if (!storage_save_interval(a, dual))
+            snprintf(out, n, "err interval, save failed\r\n");
+        else {
+            app_set_interval(a, dual);
+            snprintf(out, n, "ok interval %s, saved%s%s\r\n", p1,
+                     changed ? ", tare cleared" : "",
+                     changed && staged ? ", repeat zero" : "");
+        }
         return;
     }
     if (!strcmp(cmd, "cal") && !strcmp(p1, "cancel") && !p2[0]) {
@@ -208,6 +230,7 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
         }
         app_set_channel(a, LC_CHANNEL);
         app_set_filter(a, FILTER_TAPS, FILTER_STAGES);
+        app_set_interval(a, false);
         app_set_rate(a, ADC_SPS);
         app_set_gain(a, ADC_GAIN);
         ok = !a->store || storage_save(a);

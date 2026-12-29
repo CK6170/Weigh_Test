@@ -61,7 +61,14 @@ the previous calibration remains active in memory and the staged zero can be
 retried. Use `cal cancel` to abandon the staged zero, or restart to reload the
 newest valid flash record. Without storage, `cal` reports that it was not saved.
 An ADC fault or rate change invalidates a staged zero; repeat `zero` before
-`cal`.
+`cal`. On a conversion timeout or stuck-low data line, the firmware attempts
+an ADC reset and offset calibration. Repeated resets are spaced by the ADC
+timeout; reset timing and recovery still require hardware verification.
+
+Weight output reports `adc saturated` without a numeric weight when the latest
+raw sample reaches either ADC limit. Raw-count commands remain available.
+Gross weight above capacity plus nine divisions is reported as overload; there
+is no separate underload indication yet.
 
 ## STM32 build
 
@@ -102,6 +109,7 @@ RS-485 transceiver is not used. The protocol is plain text, not Modbus.
 | `lock`, `unlock` | Save a lock on the selected channel, or unlock it. |
 | `gain 1\|2\|64\|128` | Set ADC gain; changing gain clears calibration. |
 | `rate 10\|80` | Set ADC samples per second. |
+| `interval single\|dual` | Save single-interval or dual-interval mode. Changing modes clears tare. |
 | `stream b\|w\|both` | Report counts, weight, or both every 250 ms. |
 | `stream raw` | Send numbered counts read by the firmware; a gap indicates dropped queued samples. |
 | `stream off` | Stop continuous reporting. |
@@ -123,6 +131,15 @@ disabled. After inspecting the storage error, `unlock yes` explicitly accepts
 the newest valid record; if neither record is valid, it resets the stored
 settings and calibration. Existing version-2 calibration records are restored
 unlocked and upgraded on the next save.
+The default single-interval mode uses 5 g divisions. Dual-interval mode uses
+2 g up to 6 kg gross and 5 g above 6 kg gross, including for net indications.
+Net is computed from the indicated gross minus tare and rounded to the
+gross-selected division, so displayed net may not equal that subtraction
+exactly. Changing interval modes clears tare on both channels and requires
+repeating any staged calibration zero. Version-2 and version-3 records load in
+single-interval mode and upgrade on the next save.
+The dual-interval behavior is experimental and has not been assessed for
+legal-for-trade compliance.
 Streaming stops on reset. UART output uses a 512-byte interrupt-driven circular
 buffer. If it fills, output is held until space is available and a warning is
 sent; commands may be delayed. A stalled transmitter stops streaming and
@@ -155,3 +172,8 @@ Calibration and settings use two alternating flash pages with CRC checks.
 Operating zero, tracking offsets and tare are not saved. ADC timeout and
 stuck-data detection and an independent watchdog are implemented, but their
 behavior and timing still need hardware testing.
+
+Clock, UART and watchdog initialization failures stop normal operation. If GPIO
+was initialized, the ADC is powered down; interrupts are disabled. An already
+running watchdog can still reset the board. Earlier watchdog startup and fault
+indication still need assessment and hardware testing.

@@ -1,6 +1,7 @@
 build/
 
 sim_bin
+test_startup_bin
 test_bin
 
 sim_flash.bin

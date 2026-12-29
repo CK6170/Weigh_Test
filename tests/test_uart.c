@@ -10,6 +10,7 @@ USART_TypeDef test_usart3;
 GPIO_TypeDef test_gpioa, test_gpiob;
 IWDG_TypeDef test_iwdg;
 uint32_t SystemCoreClock = 64000000;
+HAL_StatusTypeDef test_uart_status, test_iwdg_status;
 static uint32_t now;
 uint32_t HAL_GetTick(void) { return now; }
 static uint32_t millis(void) { return now; }
@@ -26,7 +27,8 @@ static bool unused_write(int page, const void *src, size_t n)
 { (void)page; (void)src; (void)n; return false; }
 static const storage_io_t slow_store = { slow_read, unused_erase, unused_write };
 
-void board_uart_init(void);
+bool board_uart_init(void);
+bool board_watchdog_start(void);
 void board_uart_poll(app_t *a);
 void USART3_IRQHandler(void);
 
@@ -66,7 +68,14 @@ void test_uart(void)
     a.io = &io;
     scale_init(&a.scale[0]);
     scale_init(&a.scale[1]);
-    board_uart_init();
+    test_uart_status = HAL_ERROR;
+    assert(!board_uart_init() && !(USART3->CR1 & UART_IT_RXNE));
+    test_uart_status = HAL_OK;
+    assert(board_uart_init());
+    test_iwdg_status = HAL_ERROR;
+    assert(!board_watchdog_start());
+    test_iwdg_status = HAL_OK;
+    assert(board_watchdog_start());
     drain(&a, got, sizeof got);
     assert(!strcmp(got, "\r\nready, type help\r\n"));
 

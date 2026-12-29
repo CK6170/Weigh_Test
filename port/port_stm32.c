@@ -203,7 +203,7 @@ static void uart_check_progress(app_t *a)
 }
 
 /* Set up PB10/PB11, USART3 and the receive interrupt, then print a banner. */
-void board_uart_init(void)
+bool board_uart_init(void)
 {
     __HAL_RCC_GPIOB_CLK_ENABLE();
     __HAL_RCC_USART3_CLK_ENABLE();
@@ -220,7 +220,7 @@ void board_uart_init(void)
     uart.Init.Mode = UART_MODE_TX_RX;
     uart.Init.HwFlowCtl = UART_HWCONTROL_NONE;
     uart.Init.OverSampling = UART_OVERSAMPLING_16;
-    HAL_UART_Init(&uart);
+    if (HAL_UART_Init(&uart) != HAL_OK) return false;
     __HAL_UART_ENABLE_IT(&uart, UART_IT_RXNE);
     HAL_NVIC_EnableIRQ(USART3_IRQn);
     tx_pending = __HAL_RCC_GET_FLAG(RCC_FLAG_IWDGRST) ?
@@ -228,6 +228,7 @@ void board_uart_init(void)
         "\r\nready, type help\r\n";
     __HAL_RCC_CLEAR_RESET_FLAGS();
     tx_last_progress_ms = HAL_GetTick();
+    return true;
 }
 
 /* Collect a line and run it. CR or LF ends a command. */
@@ -317,13 +318,13 @@ const storage_io_t board_flash = { flash_read, flash_erase, flash_write };
    30..60 kHz). 40 kHz / 64 = 625 Hz, 1250 counts = 2 s (1.3 .. 2.7 s). */
 static IWDG_HandleTypeDef iwdg;
 
-void board_watchdog_start(void)
+bool board_watchdog_start(void)
 {
     __HAL_DBGMCU_FREEZE_IWDG();    /* do not reset while halted in the debugger */
     iwdg.Instance = IWDG;
     iwdg.Init.Prescaler = IWDG_PRESCALER_64;
     iwdg.Init.Reload = 1250 - 1;
-    HAL_IWDG_Init(&iwdg);
+    return HAL_IWDG_Init(&iwdg) == HAL_OK;
 }
 
 void board_watchdog_kick(void) { HAL_IWDG_Refresh(&iwdg); }

@@ -11,15 +11,15 @@
 extern const ads1232_io_t board_io;
 extern const storage_io_t board_flash;
 void board_gpio_init(void);
-void board_watchdog_start(void);
+bool board_watchdog_start(void);
 void board_watchdog_kick(void);
-void board_uart_init(void);
+bool board_uart_init(void);
 void board_uart_poll(app_t *a);
 
 static app_t app;
 
 /* 64 MHz from the internal oscillator: needs no knowledge of the board crystal */
-static void clock_init(void)
+static bool clock_init(void)
 {
     RCC_OscInitTypeDef osc = {0};
     RCC_ClkInitTypeDef clk = {0};
@@ -29,14 +29,34 @@ static void clock_init(void)
     osc.PLL.PLLState = RCC_PLL_ON;
     osc.PLL.PLLSource = RCC_PLLSOURCE_HSI_DIV2;
     osc.PLL.PLLMUL = RCC_PLL_MUL16;
-    HAL_RCC_OscConfig(&osc);
+    if (HAL_RCC_OscConfig(&osc) != HAL_OK) return false;
     clk.ClockType = RCC_CLOCKTYPE_SYSCLK | RCC_CLOCKTYPE_HCLK |
                     RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2;
     clk.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
     clk.AHBCLKDivider = RCC_SYSCLK_DIV1;
     clk.APB1CLKDivider = RCC_HCLK_DIV2;
     clk.APB2CLKDivider = RCC_HCLK_DIV1;
-    HAL_RCC_ClockConfig(&clk, FLASH_LATENCY_2);
+    return HAL_RCC_ClockConfig(&clk, FLASH_LATENCY_2) == HAL_OK;
+}
+
+static _Noreturn void stop(void)
+{
+    __disable_irq();
+    for (;;) { }
+}
+
+static inline void board_start(void)
+{
+    board_gpio_init();
+    if (!board_uart_init()) {
+        board_io.pdwn(0);
+        stop();
+    }
+    storage_start(&app, &board_io, LC_CHANNEL, &board_flash);
+    if (!board_watchdog_start()) {
+        board_io.pdwn(0);
+        stop();
+    }
 }
 
 /* 1 ms tick used by HAL timeouts. */
@@ -45,14 +65,10 @@ void SysTick_Handler(void) { HAL_IncTick(); }
 /* Initialise, then poll the ADC and the console forever. */
 int main(void)
 {
-    HAL_Init();
-    clock_init();
+    if (HAL_Init() != HAL_OK || !clock_init()) stop();
 #ifdef PINS_CONFIRMED
-    board_gpio_init();
-    board_uart_init();
-    storage_start(&app, &board_io, LC_CHANNEL, &board_flash);
+    board_start();
     /* Main loop. */
-    board_watchdog_start();
     for (;;) {
         board_watchdog_kick();         /* only here: a hung loop resets */
         app_poll(&app);

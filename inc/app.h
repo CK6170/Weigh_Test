@@ -53,6 +53,7 @@ typedef struct {
     int gain, sps;
     int taps, stages;  /* filter shape, applied to both channels */
     bool adc_fault;      /* no data, or DOUT stuck low */
+    bool adc_wait_low;   /* wait before retrying a persistently low DOUT */
     uint32_t last_ms;    /* time of the last conversion */
     bool adc_cal;   /* run ADC offset calibration on a settled sample */
     initial_zero_state_t initial_zero[2];   /* per channel */
@@ -68,6 +69,7 @@ void app_init(app_t *a, const ads1232_io_t *io, int channel);  /* 1 or 2 */
 bool app_set_channel(app_t *a, int channel);                   /* 1 or 2 */
 bool app_set_gain(app_t *a, int gain);  /* clears weight calibration */
 bool app_set_filter(app_t *a, int taps, int stages);
+void app_set_interval(app_t *a, bool dual);
 bool app_set_rate(app_t *a, int sps);
 void app_poll(app_t *a);   /* call often from the main loop */
 #endif

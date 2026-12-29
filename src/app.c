@@ -45,6 +45,15 @@ static void restart_filter(app_t *a)
     a->last_ms = a->io->millis();
 }
 
+static void recover_adc(app_t *a)
+{
+    a->adc_fault = true;
+    for (int i = 0; i < 2; i++) scale_invalidate_calibration_zero(&a->scale[i]);
+    restart_filter(a);
+    ads1232_power_up(a->io);
+    a->adc_cal = true;
+}
+
 /**
  * Change the ADC gain. Clears calibration, zero and tare on both channels,
  * and requests a new ADC offset calibration.
@@ -55,15 +64,22 @@ bool app_set_gain(app_t *a, int gain)
     /* Two-bit code on GAIN1:GAIN0. */
     int code = gain == 1 ? 0 : gain == 2 ? 1 : gain == 64 ? 2 : gain == 128 ? 3 : -1;
     if (code < 0) return false;
+    bool dual = a->scale[0].dual_interval;
     a->initial_zero[0] = a->initial_zero[1] = INITIAL_ZERO_NONE;
     a->io->gain(code >> 1, code & 1);
     a->gain = gain;
     scale_init(&a->scale[0]);    /* old calibration is wrong at a new gain */
     scale_init(&a->scale[1]);
+    app_set_interval(a, dual);
     app_set_filter(a, a->taps, a->stages);  /* scale_init reset the shape */
     restart_filter(a);
     a->adc_cal = true;
     return true;
+}
+
+void app_set_interval(app_t *a, bool dual)
+{
+    for (int i = 0; i < 2; i++) scale_set_interval(&a->scale[i], dual);
 }
 
 /** Set the filter shape of both channels. @return false if out of range. */
@@ -107,6 +123,7 @@ void app_init(app_t *a, const ads1232_io_t *io, int channel)
     a->stream_mode = CLI_STREAM_OFF;
     a->stream_last_ms = 0;
     a->adc_fault = false;
+    a->adc_wait_low = false;
     a->taps = FILTER_TAPS;
     a->stages = FILTER_STAGES;
     scale_init(&a->scale[0]);
@@ -124,32 +141,32 @@ void app_init(app_t *a, const ads1232_io_t *io, int channel)
  */
 void app_poll(app_t *a)
 {
-    if (!ads1232_ready(a->io)) {
+    uint32_t now = a->io->millis();
+    bool ready = ads1232_ready(a->io);
+    if (a->adc_wait_low) {
+        if (ready && now - a->last_ms <= ADC_TIMEOUT_MS) return;
+        a->adc_wait_low = false;
+    }
+    if (!ready) {
         /* unsigned subtraction stays correct when the counter wraps */
-        if (a->io->millis() - a->last_ms > ADC_TIMEOUT_MS) {
-            a->adc_fault = true;       /* never keep showing an old weight */
-            for (int i = 0; i < 2; i++) scale_invalidate_calibration_zero(&a->scale[i]);
-            restart_filter(a);
-            ads1232_power_up(a->io);   /* try to recover */
-            a->adc_cal = true;
-        }
+        if (now - a->last_ms > ADC_TIMEOUT_MS) recover_adc(a);
         return;
     }
-    a->last_ms = a->io->millis();
     /* Offset calibration runs on the first settled conversion. */
     if (a->discard == 0 && a->adc_cal) {
         ads1232_read_and_calibrate(a->io);
+        a->last_ms = a->io->millis();
         a->adc_cal = false;
         return;
     }
     int32_t raw = ads1232_read(a->io);
     /* DOUT must be high after the 25th clock; if not, the line is stuck */
     if (ads1232_ready(a->io)) {
-        a->adc_fault = true;
-        for (int i = 0; i < 2; i++) scale_invalidate_calibration_zero(&a->scale[i]);
-        restart_filter(a);
+        if (!a->adc_fault || now - a->last_ms > ADC_TIMEOUT_MS) recover_adc(a);
+        a->adc_wait_low = true;
         return;
     }
+    a->last_ms = a->io->millis();
     a->adc_fault = false;
     if (a->discard > 0) { a->discard--; return; }
     scale_t *s = &a->scale[a->ch];

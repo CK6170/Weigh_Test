@@ -40,6 +40,7 @@ typedef struct {
     int32_t zero_ref;        /* initial zero, relative to zero_counts; the
                                 "z" and tracking range is centred on it */
     bool    preset_tare;     /* tare was typed in, not weighed */
+    bool    dual_interval;
     int32_t last_raw;        /* latest unfiltered sample */
     bool    calibrated;
     bool    calibration_pending;
@@ -56,8 +57,11 @@ void    scale_push(scale_t *s, int32_t raw);
 void    scale_flush(scale_t *s);
 /** Change the filter shape and flush. @return false if out of range. */
 bool    scale_set_filter(scale_t *s, int taps, int stages);
+/** Change interval mode, clearing tare and invalidating a staged zero. */
+void    scale_set_interval(scale_t *s, bool dual);
+int     scale_division_g(const scale_t *s);
 int32_t scale_counts(const scale_t *s);              /* filtered */
-bool    scale_saturated(const scale_t *s);             /* ADC input out of range */
+bool    scale_saturated(const scale_t *s);           /* latest raw sample at ADC limit */
 bool    scale_stable(const scale_t *s);
 bool    scale_center_zero(const scale_t *s);
 bool    scale_overload(const scale_t *s);

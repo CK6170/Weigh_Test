@@ -3,7 +3,7 @@
  * Weight calculation:
  *   gross = (filtered counts - zero_counts - zero_offset) / counts_per_g
  *   net   = gross - tare
- * gross is rounded to DIVISION_G.
+ * The display division depends on the selected interval mode.
  */
 #include <math.h>
 #include <string.h>
@@ -54,6 +54,34 @@ bool scale_set_filter(scale_t *s, int taps, int stages)
     return true;
 }
 
+void scale_set_interval(scale_t *s, bool dual)
+{
+    if (s->dual_interval == dual) return;
+    s->dual_interval = dual;
+    s->tare_g = 0;
+    s->preset_tare = false;
+    scale_invalidate_calibration_zero(s);
+    reset_tracking(s);
+}
+
+static float gross_from_counts(const scale_t *s, int32_t counts)
+{
+    return (float)(counts - s->zero_counts - s->zero_offset) / s->counts_per_g;
+}
+
+static int division_for_counts(const scale_t *s, int32_t counts)
+{
+    if (!s->dual_interval) return DIVISION_G;
+    if (!s->calibrated || gross_from_counts(s, counts) <= DUAL_INTERVAL_LIMIT_G)
+        return DUAL_INTERVAL_LOW_G;
+    return DUAL_INTERVAL_HIGH_G;
+}
+
+int scale_division_g(const scale_t *s)
+{
+    return division_for_counts(s, scale_counts(s));
+}
+
 /**
  * Add one ADC sample to the filter. Each stage is a moving average that
  * feeds the next one. A stage passes nothing on until it is full, so the
@@ -100,7 +128,7 @@ bool scale_saturated(const scale_t *s)
 
 /**
  * @return true if the last STABLE_LEN filter outputs are within
- *         STABLE_BAND_G of each other.
+ *         the applicable stability band of each other.
  */
 bool scale_stable(const scale_t *s)
 {
@@ -110,30 +138,40 @@ bool scale_stable(const scale_t *s)
         if (s->hist[i] < lo) lo = s->hist[i];
         if (s->hist[i] > hi) hi = s->hist[i];
     }
-    return (float)(hi - lo) <= fabsf(s->counts_per_g) * STABLE_BAND_G;
+    /* A window crossing the boundary uses the finer stability band. */
+    int band = s->dual_interval ?
+        division_for_counts(s, s->counts_per_g < 0 ? hi : lo) : STABLE_BAND_G;
+    return (float)(hi - lo) <= fabsf(s->counts_per_g) * band;
 }
 
 bool scale_center_zero(const scale_t *s)
 {
     if (!s->calibrated || !scale_stable(s) || scale_saturated(s)) return false;
     float counts = (float)(scale_counts(s) - s->zero_counts - s->zero_offset);
-    return fabsf(counts) <= fabsf(s->counts_per_g) * DIVISION_G / 4.0f;
+    return fabsf(counts) <= fabsf(s->counts_per_g) * scale_division_g(s) / 4.0f;
 }
 
 /* @return weight above zero, rounded to the division. */
 int32_t scale_gross_g(const scale_t *s)
 {
-    float g = (float)(scale_counts(s) - s->zero_counts - s->zero_offset) / s->counts_per_g;
-    return (int32_t)lroundf(g / DIVISION_G) * DIVISION_G;
+    float g = gross_from_counts(s, scale_counts(s));
+    int division = scale_division_g(s);
+    return (int32_t)lroundf(g / division) * division;
 }
 
 /* @return gross weight minus tare. */
-int32_t scale_net_g(const scale_t *s) { return scale_gross_g(s) - s->tare_g; }
+int32_t scale_net_g(const scale_t *s)
+{
+    if (!s->dual_interval) return scale_gross_g(s) - s->tare_g;
+    int division = scale_division_g(s);
+    float net = (float)(scale_gross_g(s) - s->tare_g);
+    return (int32_t)lroundf(net / division) * division;
+}
 
-/* @return true above capacity + 9 divisions, or if the ADC is saturated. */
+/* @return true when gross weight is above capacity + 9 divisions. */
 bool scale_overload(const scale_t *s)
 {
-    return scale_saturated(s) || scale_gross_g(s) > CAPACITY_G + 9 * DIVISION_G;
+    return scale_gross_g(s) > CAPACITY_G + 9 * scale_division_g(s);
 }
 
 /**
@@ -203,7 +241,7 @@ void scale_track_zero(scale_t *s, uint32_t now_ms)
     float k = fabsf(s->counts_per_g);
     float limit = k * CAPACITY_G * ZERO_RANGE_PCT / 100.0f;
     if (!s->calibrated || s->tare_g || !scale_stable(s) || scale_saturated(s) ||
-        fabsf((float)error) > k * DIVISION_G / 2.0f ||
+        fabsf((float)error) > k * scale_division_g(s) / 2.0f ||
         fabsf((float)(s->zero_offset - s->zero_ref)) > limit || !error) {
         reset_tracking(s);
         return;
@@ -219,7 +257,7 @@ void scale_track_zero(scale_t *s, uint32_t now_ms)
 
     uint32_t elapsed = now_ms - s->track_ms;
     s->track_ms = now_ms;
-    s->track_credit += (float)elapsed * (k * DIVISION_G / 2000.0f);
+    s->track_credit += (float)elapsed * (k * scale_division_g(s) / 2000.0f);
     float remaining = fabsf((float)error);
     float bound = limit - (float)direction * (float)(s->zero_offset - s->zero_ref);
     float allowed = fminf(s->track_credit, fminf(remaining, bound));
@@ -232,12 +270,13 @@ void scale_track_zero(scale_t *s, uint32_t now_ms)
 /**
  * Toggle tare. An active tare is cleared; otherwise the present gross
  * weight becomes the tare.
- * @return false if a new tare is refused (unstable, overload or negative)
+ * @return false if a new tare is refused (unstable, saturated, overload or negative)
  */
 bool scale_tare(scale_t *s)
 {
     if (s->tare_g != 0) { reset_tracking(s); s->tare_g = 0; s->preset_tare = false; return true; }
-    if (!scale_stable(s) || scale_overload(s) || scale_gross_g(s) < 0) return false;
+    if (!scale_stable(s) || scale_saturated(s) || scale_overload(s) || scale_gross_g(s) < 0)
+        return false;
     reset_tracking(s);
     s->tare_g = scale_gross_g(s);
     s->preset_tare = false;
@@ -253,7 +292,8 @@ bool scale_preset_tare(scale_t *s, int32_t g)
 {
     if (g < 0 || g > CAPACITY_G || (g && !s->calibrated)) return false;
     reset_tracking(s);
-    s->tare_g = (g + DIVISION_G / 2) / DIVISION_G * DIVISION_G;
+    int division = scale_division_g(s);
+    s->tare_g = (g + division / 2) / division * division;
     s->preset_tare = s->tare_g != 0;
     return true;
 }

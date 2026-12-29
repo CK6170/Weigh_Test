@@ -32,6 +32,8 @@ bool storage_save(app_t *a);
 bool storage_save_calibration(app_t *a, const scale_calibration_t *cal);
 /** Save settings with the proposed channel-lock state. */
 bool storage_save_lock(app_t *a, bool locked);
+/** Save settings with the proposed interval mode. */
+bool storage_save_interval(app_t *a, bool dual);
 /** Save an unlocked recovery record and clear any remaining damaged page. */
 bool storage_recover_unlock(app_t *a);
 /** Get the newest valid saved record's version; false if no record exists. */

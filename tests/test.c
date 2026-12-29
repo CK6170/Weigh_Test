@@ -14,7 +14,7 @@ void test_uart(void);
 /* Simulated ADS1232 */
 static int32_t level[2] = { 8000, -3000 };
 static int sel, clk, pulses, reads[2], out_bit, fresh, offset_cals, g1, g0, fast;
-static int pdwn_high, a0_writes, a0_low_writes, a0_powered_changes;
+static int pdwn_high, pdwn_rises, a0_writes, a0_low_writes, a0_powered_changes;
 static uint32_t word, now;
 static int busy, adc_state;   /* 0 = working, 1 = silent, 2 = DOUT stuck low */
 
@@ -30,7 +30,7 @@ static void m_sclk(int v)
     }
     clk = v;
 }
-static void m_pdwn(int v) { pdwn_high = v; }
+static void m_pdwn(int v) { if (v && !pdwn_high) pdwn_rises++; pdwn_high = v; }
 static void m_a0(int v)
 {
     a0_writes++;
@@ -287,7 +287,7 @@ int main(void)
 
     /* EEPROM views and the signature */
     assert(cmd("x", "sig=0x4826") && strstr(reply, "active"));
-    assert(cmd("n", "000: 26 48 03 00"));
+    assert(cmd("n", "000: 26 48 04 00"));
     assert(strstr(reply, "010:"));
     assert(cmd("x", "zcal=") && strstr(reply, "factor=") && strstr(reply, "filter="));
     assert(cmd("filter 2", "ok") && cmd("info", "filter=2(6x2)"));
@@ -428,6 +428,82 @@ int main(void)
     scale_track_zero(&f, 1200);
     assert(f.zero_offset == 1000500);
 
+    /* ADC endpoints are reported separately from gross-weight overload. */
+    app_init(&a, &io, 1);
+    a.scale[0].calibrated = true;
+    a.scale[0].counts_per_g = 1000.0f;
+    for (int sign = -1; sign <= 1; sign += 2) {
+        level[0] = sign < 0 ? -0x800000 : 0x7fffff;
+        run();
+        assert(cmd("w", "ch1 adc saturated\r\n") && !strstr(reply, "net="));
+        assert(cmd("b", "last="));
+        assert(!scale_tare(&a.scale[0]) && !a.scale[0].tare_g);
+    }
+    {
+        char report[128];
+        assert(cmd("stream w", "ok"));
+        now += CLI_STREAM_INTERVAL_MS;
+        assert(cli_stream_poll(&a, report, sizeof report) &&
+               !strcmp(report, "ch1 adc saturated\r\n"));
+        assert(cmd("stream off", "ok"));
+    }
+    a.scale[0].calibrated = false;
+    assert(cmd("w", "adc saturated"));
+    a.scale[0].calibrated = true;
+    a.scale[0].calibration_pending = true;
+    assert(cmd("w", "adc saturated"));
+    a.scale[0].calibration_pending = false;
+    a.scale[0].counts_per_g = 100.0f;
+    level[0] = (CAPACITY_G + 9 * DIVISION_G) * 100;
+    run();
+    assert(cmd("w", "net=") && !strstr(reply, "overload"));
+    level[0] += DIVISION_G * 100;
+    run();
+    assert(cmd("w", "overload") && strstr(reply, "net="));
+
+    /* Dual-interval boundaries, gross-selected net rounding, and stability. */
+    {
+        scale_t multi;
+        static const struct { int32_t counts, gross; int division; } cases[] = {
+            { 5997000, 5998, 2 }, { 5999000, 6000, 2 },
+            { 6000000, 6000, 2 }, { 6000001, 6000, 5 },
+            { 6001000, 6000, 5 },
+            { 6002000, 6000, 5 }, { 6003000, 6005, 5 },
+            { -3000, -4, 2 }
+        };
+        scale_init(&multi);
+        assert(scale_set_filter(&multi, 1, 1));
+        multi.calibrated = true;
+        multi.counts_per_g = 1000.0f;
+        scale_set_interval(&multi, true);
+        for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+            scale_push(&multi, cases[i].counts);
+            assert(scale_division_g(&multi) == cases[i].division);
+            assert(scale_gross_g(&multi) == cases[i].gross);
+        }
+        scale_flush(&multi);
+        for (int i = 0; i < STABLE_LEN; i++) scale_push(&multi, 5997000);
+        assert(scale_tare(&multi) && multi.tare_g == 5998 && scale_net_g(&multi) == 0);
+        scale_push(&multi, 6005000);
+        assert(scale_division_g(&multi) == 5 && scale_net_g(&multi) == 5);
+        scale_push(&multi, 5995000);
+        assert(scale_division_g(&multi) == 2 && scale_net_g(&multi) == -2);
+        multi.tare_g = 0;
+        scale_flush(&multi);
+        for (int i = 0; i < STABLE_LEN; i++)
+            scale_push(&multi, i & 1 ? 6004500 : 6000500);
+        assert(scale_stable(&multi));
+        scale_push(&multi, 5999500);
+        assert(!scale_stable(&multi));
+        multi.counts_per_g = -1000.0f;
+        scale_flush(&multi);
+        for (int i = 0; i < STABLE_LEN; i++)
+            scale_push(&multi, i & 1 ? -6004500 : -6000500);
+        assert(scale_stable(&multi));
+        scale_push(&multi, -5999500);
+        assert(!scale_stable(&multi));
+    }
+
     /* stream raw: every conversion, numbered; the oldest is dropped */
     {
         char report[64];
@@ -452,6 +528,41 @@ int main(void)
         assert(cmd("stream off", "ok"));
         assert(!cli_stream_poll(&a, report, sizeof report));
     }
+
+    /* A stuck-low ADC is reset immediately, with bounded retries. */
+    app_init(&a, &io, 1);
+    run();
+    int saved_pdwn_rises = pdwn_rises;
+    adc_state = 2; now += 12; app_poll(&a);
+    assert(a.adc_fault && a.adc_cal && pdwn_rises == saved_pdwn_rises + 2);
+    int saved_reads = reads[0];
+    now += ADC_TIMEOUT_MS; app_poll(&a);
+    assert(pdwn_rises == saved_pdwn_rises + 2 && reads[0] == saved_reads);
+    now++; app_poll(&a);
+    assert(pdwn_rises == saved_pdwn_rises + 4);
+    adc_state = 0; run();
+    assert(!a.adc_fault);
+
+    /* A conversion already ready after reset can recover without a seen high. */
+    app_init(&a, &io, 1);
+    run();
+    adc_state = 2; now += 12; app_poll(&a);
+    adc_state = 0; busy = 0;
+    now += ADC_TIMEOUT_MS; app_poll(&a);
+    assert(a.adc_fault);
+    now++; app_poll(&a);
+    assert(!a.adc_fault);
+
+    /* A stuck-low read immediately after a timeout does not reset twice. */
+    app_init(&a, &io, 1);
+    run();
+    saved_pdwn_rises = pdwn_rises;
+    adc_state = 1; now += ADC_TIMEOUT_MS + 1; app_poll(&a);
+    assert(a.adc_fault && pdwn_rises == saved_pdwn_rises + 2);
+    adc_state = 2; now++; app_poll(&a);
+    assert(a.adc_fault && pdwn_rises == saved_pdwn_rises + 2);
+    adc_state = 0; run();
+    assert(!a.adc_fault);
 
     /* ADC faults: silent, stuck low, and recovery */
     for (int fault = 1; fault <= 2; fault++) {
@@ -487,7 +598,7 @@ int main(void)
     assert(!a.channel_locked && !a.storage_fault);
     assert(cmd("info", "ver=none"));
     assert(cmd("ch 2", "ok") && cmd("lock", "saved"));
-    assert(a.channel_locked && cmd("info", "lock=on") && cmd("info", "ver=3"));
+    assert(a.channel_locked && cmd("info", "lock=on") && cmd("info", "ver=4"));
     int saved_a0_writes = a0_writes;
     assert(cmd("ch 1", "channel locked") && !app_set_channel(&a, 1));
     assert(cmd("ch 2", "ok") && cmd("defaults yes", "unlock first"));
@@ -527,6 +638,38 @@ int main(void)
     app_init(&a, &io, 1);
     assert(cmd("lock", "no storage") && !a.channel_locked && cmd("info", "ver=none"));
 
+    /* Interval changes save first, clear tare on both channels and survive reset. */
+    assert(cmd("interval dual", "no storage"));
+    memset(flash, 0xff, sizeof flash);
+    assert(!storage_start(&a, &io, 1, &store));
+    level[0] = 1000; run();
+    a.scale[0].calibrated = true;
+    a.scale[0].counts_per_g = 1000.0f;
+    assert(cmd("t 123", "ok") && a.scale[0].tare_g == 125);
+    a.scale[1].tare_g = 25;
+    a.scale[1].preset_tare = true;
+    fail_write = 1;
+    assert(cmd("interval dual", "save failed") && !a.scale[0].dual_interval &&
+           a.scale[0].tare_g == 125 && a.scale[1].tare_g == 25);
+    fail_write = 0;
+    assert(cmd("interval dual extra", "err") && !a.scale[0].dual_interval);
+    assert(cmd("interval dual", "saved, tare cleared"));
+    assert(a.scale[0].dual_interval && a.scale[1].dual_interval &&
+           !a.scale[0].tare_g && !a.scale[1].tare_g && !a.scale[1].preset_tare);
+    assert(cmd("info", "interval=dual"));
+    assert(cmd("t 123", "ok") && a.scale[0].tare_g == 124);
+    assert(cmd("interval dual", "saved") && a.scale[0].tare_g == 124);
+    assert(storage_start(&a, &io, 1, &store));
+    assert(a.scale[0].dual_interval && a.scale[1].dual_interval &&
+           a.scale[0].calibrated && a.scale[0].counts_per_g == 1000.0f);
+    assert(cmd("gain 64", "ok") && a.scale[0].dual_interval && a.scale[1].dual_interval);
+    a.scale[0].calibration_pending = a.scale[0].calibration_zero_valid = true;
+    a.scale[0].tare_g = 124;
+    assert(cmd("interval single", "saved, tare cleared, repeat zero"));
+    assert(!a.scale[0].dual_interval && !a.scale[1].dual_interval &&
+           !a.scale[0].tare_g && !a.scale[0].calibration_zero_valid);
+    assert(storage_start(&a, &io, 1, &store) && !a.scale[0].dual_interval);
+
     /* Existing version-2 calibration records migrate without losing calibration. */
     {
         static const uint8_t legacy[] = {
@@ -547,7 +690,7 @@ int main(void)
         assert(a.scale[1].calibrated && a.scale[1].zero_counts == -3000 &&
                a.scale[1].counts_per_g == 500.0f);
         assert(cmd("lock", "saved"));
-        assert(cmd("info", "ver=3"));
+        assert(cmd("info", "ver=4"));
         assert(storage_start(&a, &io, 1, &store) && a.channel_locked && a.ch == 1);
         assert(a.scale[1].calibrated && a.scale[1].zero_counts == -3000 &&
                a.scale[1].counts_per_g == 500.0f);
@@ -559,6 +702,30 @@ int main(void)
         assert(cmd("unlock yes", "saved"));
         run();
         assert(a.initial_zero[1] == INITIAL_ZERO_DONE && a.scale[1].zero_counts == -3000);
+    }
+
+    /* Version-3 records retain channel lock and calibration when upgraded. */
+    {
+        static const uint8_t v3[] = {
+            0x26, 0x48, 0x03, 0x00, 0x07, 0x00, 0x00, 0x00,
+            0x02, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00,
+            0x50, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00,
+            0x04, 0x00, 0x00, 0x00, 0xe8, 0x03, 0x00, 0x00,
+            0x00, 0x00, 0x7a, 0x44, 0x01, 0x00, 0x00, 0x00,
+            0x48, 0xf4, 0xff, 0xff, 0x00, 0x00, 0xfa, 0x43,
+            0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+            0x85, 0xcb, 0x97, 0x80
+        };
+        memset(flash, 0xff, sizeof flash);
+        memcpy(flash[0], v3, sizeof v3);
+        assert(storage_start(&a, &io, 1, &store) && a.ch == 1 && a.channel_locked &&
+               !a.scale[0].dual_interval && !a.scale[1].dual_interval);
+        assert(cmd("info", "ver=3") && a.scale[1].calibrated &&
+               a.scale[1].zero_counts == -3000 && a.scale[1].counts_per_g == 500.0f);
+        assert(cmd("interval dual", "saved") && cmd("info", "ver=4"));
+        assert(storage_start(&a, &io, 1, &store) && a.channel_locked &&
+               a.ch == 1 && a.scale[0].dual_interval && a.scale[1].dual_interval &&
+               a.scale[1].calibrated && a.scale[1].zero_counts == -3000);
     }
 
     /* A damaged newer lock record must not silently restore an unlocked channel. */

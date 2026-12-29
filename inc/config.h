@@ -12,6 +12,9 @@
 /* Weighing range (e = d) and ADC defaults. */
 #define CAPACITY_G        15000
 #define DIVISION_G        5
+#define DUAL_INTERVAL_LIMIT_G 6000
+#define DUAL_INTERVAL_LOW_G   2
+#define DUAL_INTERVAL_HIGH_G  5
 #define ADC_GAIN          128   /* 1, 2, 64, 128 */
 #define ADC_SPS           80    /* 10 or 80 */
 /* Filter: FILTER_STAGES moving averages in series, FILTER_TAPS long each */

@@ -34,6 +34,35 @@ typedef struct { uint32_t TypeErase, PageAddress, NbPages; } FLASH_EraseInitType
 typedef struct { uint32_t Prescaler, Reload; } IWDG_InitTypeDef;
 typedef struct { IWDG_TypeDef *Instance; IWDG_InitTypeDef Init; } IWDG_HandleTypeDef;
 typedef int HAL_StatusTypeDef;
+typedef struct { uint32_t PLLState, PLLSource, PLLMUL; } RCC_PLLInitTypeDef;
+typedef struct {
+    uint32_t OscillatorType, HSIState, HSICalibrationValue;
+    RCC_PLLInitTypeDef PLL;
+} RCC_OscInitTypeDef;
+typedef struct {
+    uint32_t ClockType, SYSCLKSource, AHBCLKDivider, APB1CLKDivider, APB2CLKDivider;
+} RCC_ClkInitTypeDef;
+extern HAL_StatusTypeDef test_hal_init_status, test_osc_status, test_clock_status;
+extern HAL_StatusTypeDef test_uart_status, test_iwdg_status;
+extern int test_osc_calls, test_clock_calls;
+void test_disable_irq(void);
+
+#define __disable_irq() test_disable_irq()
+#define RCC_OSCILLATORTYPE_HSI 1
+#define RCC_HSI_ON 1
+#define RCC_HSICALIBRATION_DEFAULT 0
+#define RCC_PLL_ON 1
+#define RCC_PLLSOURCE_HSI_DIV2 0
+#define RCC_PLL_MUL16 16
+#define RCC_CLOCKTYPE_SYSCLK 1
+#define RCC_CLOCKTYPE_HCLK 2
+#define RCC_CLOCKTYPE_PCLK1 4
+#define RCC_CLOCKTYPE_PCLK2 8
+#define RCC_SYSCLKSOURCE_PLLCLK 1
+#define RCC_SYSCLK_DIV1 1
+#define RCC_HCLK_DIV2 2
+#define RCC_HCLK_DIV1 1
+#define FLASH_LATENCY_2 2
 
 #define GPIO_PIN_0  (1u << 0)
 #define GPIO_PIN_1  (1u << 1)
@@ -64,6 +93,7 @@ typedef int HAL_StatusTypeDef;
 #define FLASH_TYPEPROGRAM_HALFWORD 0
 #define IWDG_PRESCALER_64 0
 #define HAL_OK 0
+#define HAL_ERROR 1
 
 #define __HAL_RCC_GPIOA_CLK_ENABLE() ((void)0)
 #define __HAL_RCC_GPIOB_CLK_ENABLE() ((void)0)
@@ -72,6 +102,12 @@ typedef int HAL_StatusTypeDef;
 #define __HAL_RCC_CLEAR_RESET_FLAGS() ((void)0)
 #define __HAL_DBGMCU_FREEZE_IWDG() ((void)0)
 
+static inline HAL_StatusTypeDef HAL_Init(void) { return test_hal_init_status; }
+static inline HAL_StatusTypeDef HAL_RCC_OscConfig(RCC_OscInitTypeDef *osc)
+{ (void)osc; test_osc_calls++; return test_osc_status; }
+static inline HAL_StatusTypeDef HAL_RCC_ClockConfig(RCC_ClkInitTypeDef *clk, uint32_t latency)
+{ (void)clk; (void)latency; test_clock_calls++; return test_clock_status; }
+static inline void HAL_IncTick(void) { }
 static inline void HAL_GPIO_WritePin(GPIO_TypeDef *p, uint32_t n, int v)
 { (void)p; (void)n; (void)v; }
 static inline int HAL_GPIO_ReadPin(GPIO_TypeDef *p, uint32_t n)
@@ -79,7 +115,7 @@ static inline int HAL_GPIO_ReadPin(GPIO_TypeDef *p, uint32_t n)
 static inline void HAL_GPIO_Init(GPIO_TypeDef *p, GPIO_InitTypeDef *g)
 { (void)p; (void)g; }
 static inline HAL_StatusTypeDef HAL_UART_Init(UART_HandleTypeDef *u)
-{ (void)u; return HAL_OK; }
+{ (void)u; return test_uart_status; }
 static inline void HAL_NVIC_EnableIRQ(int irq) { (void)irq; }
 static inline void HAL_NVIC_DisableIRQ(int irq) { (void)irq; }
 static inline void HAL_FLASH_Unlock(void) { }
@@ -89,7 +125,7 @@ static inline HAL_StatusTypeDef HAL_FLASHEx_Erase(FLASH_EraseInitTypeDef *e, uin
 static inline HAL_StatusTypeDef HAL_FLASH_Program(uint32_t type, uint32_t addr, uint16_t data)
 { (void)type; (void)addr; (void)data; return HAL_OK; }
 static inline HAL_StatusTypeDef HAL_IWDG_Init(IWDG_HandleTypeDef *w)
-{ (void)w; return HAL_OK; }
+{ (void)w; return test_iwdg_status; }
 static inline HAL_StatusTypeDef HAL_IWDG_Refresh(IWDG_HandleTypeDef *w)
 { (void)w; return HAL_OK; }
 
