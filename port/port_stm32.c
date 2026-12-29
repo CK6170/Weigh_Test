@@ -10,6 +10,7 @@
  */
 #include "stm32f1xx_hal.h"
 #include "cli.h"
+#include "storage.h"
 #include <string.h>
 
 /* ADS1232 data and control pins. */
@@ -145,3 +146,43 @@ void board_uart_poll(app_t *a)
         }
     }
 }
+
+/* Settings pages: the last 2 KB of the 64 KB flash. The linker script keeps
+   the program below this address. */
+#define STORE_ADDR 0x0800F800u
+
+static uint32_t page_addr(int page) { return STORE_ADDR + (uint32_t)page * STORAGE_PAGE_SIZE; }
+
+static void flash_read(int page, void *dst, size_t n)
+{
+    memcpy(dst, (const void *)page_addr(page), n);
+}
+
+/* The CPU stalls while the flash is erased or programmed. */
+static bool flash_erase(int page)
+{
+    FLASH_EraseInitTypeDef e = {0};
+    uint32_t bad = 0;
+    e.TypeErase = FLASH_TYPEERASE_PAGES;
+    e.PageAddress = page_addr(page);
+    e.NbPages = 1;
+    HAL_FLASH_Unlock();
+    HAL_StatusTypeDef st = HAL_FLASHEx_Erase(&e, &bad);
+    HAL_FLASH_Lock();
+    return st == HAL_OK;
+}
+
+static bool flash_write(int page, const void *src, size_t n)
+{
+    const uint8_t *p = src;
+    HAL_StatusTypeDef st = HAL_OK;
+    HAL_FLASH_Unlock();
+    for (size_t i = 0; i < n && st == HAL_OK; i += 2) {   /* half-words */
+        uint16_t h = (uint16_t)(p[i] | p[i + 1] << 8);
+        st = HAL_FLASH_Program(FLASH_TYPEPROGRAM_HALFWORD, page_addr(page) + i, h);
+    }
+    HAL_FLASH_Lock();
+    return st == HAL_OK;
+}
+
+const storage_io_t board_flash = { flash_read, flash_erase, flash_write };

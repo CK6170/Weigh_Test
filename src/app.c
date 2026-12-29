@@ -2,6 +2,7 @@
  * @file  app.c
  * Channel selection, ADC settings and the polling step of the main loop.
  */
+#include <stddef.h>
 #include "app.h"
 
 /* Drop the filter contents and let the ADC settle. */
@@ -77,6 +78,7 @@ bool app_set_rate(app_t *a, int sps)
 void app_init(app_t *a, const ads1232_io_t *io, int channel)
 {
     a->io = io;
+    a->store = NULL;
     a->taps = FILTER_TAPS;
     a->stages = FILTER_STAGES;
     scale_init(&a->scale[0]);

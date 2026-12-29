@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "cli.h"
+#include "storage.h"
 
 /* Simulated platform load and ADC serial state. */
 static int load_g, gain_now = 128, sel, clk, pulses, fresh, out_bit;
@@ -44,10 +45,32 @@ static void m_gain(int a, int b) { static const int t[] = {1, 2, 64, 128}; gain_
 static const ads1232_io_t io = { m_sclk, m_pin, m_a0, m_dout, m_delay, m_gain, m_pin };
 
 /* Read a line, run it, and take 400 samples before the next prompt. */
+/* The two flash pages live in a file, so they survive restarting. */
+#define FLASH_FILE "sim_flash.bin"
+static uint8_t flash[2][STORAGE_PAGE_SIZE];
+static bool keep(void)
+{
+    FILE *f = fopen(FLASH_FILE, "wb");
+    if (!f) return false;
+    bool ok = fwrite(flash, sizeof flash, 1, f) == 1;
+    return fclose(f) == 0 && ok;
+}
+static void f_read(int p, void *dst, size_t n) { memcpy(dst, flash[p], n); }
+static bool f_erase(int p) { memset(flash[p], 0xFF, STORAGE_PAGE_SIZE); return keep(); }
+static bool f_write(int p, const void *src, size_t n) { memcpy(flash[p], src, n); return keep(); }
+static const storage_io_t store = { f_read, f_erase, f_write };
+
 int main(void)
 {
     app_t a; char line[64], out[320];
     app_init(&a, &io, LC_CHANNEL);
+    memset(flash, 0xFF, sizeof flash);
+    FILE *fp = fopen(FLASH_FILE, "rb");
+    if (fp) {
+        if (fread(flash, sizeof flash, 1, fp) != 1) memset(flash, 0xFF, sizeof flash);
+        fclose(fp);
+    }
+    puts(storage_start(&a, &store) ? "saved settings loaded" : "no saved settings, using defaults");
     puts("simulator: type help, load <grams>, exit");
     for (;;) {
         for (int i = 0; i < 400; i++) app_poll(&a);

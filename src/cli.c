@@ -8,10 +8,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include "cli.h"
+#include "storage.h"
 
 static const char HELP[] =
     "raw | w | z | tare (again clears) | tare <grams> (preset)\r\n"
-    "calibration: zero, then cal <grams>\r\n"
+    "calibration: zero, then cal <grams> (saved automatically)\r\n"
+    "save | defaults yes\r\n"
     "ch 1|2 | gain 1|2|64|128 | rate 10|80 | info\r\n"
     "filter 0..4 (0=3x4 1=4x3 2=6x2 3=4x4 4=8x4) | filter <taps> <stages>\r\n";
 
@@ -49,9 +51,9 @@ static void show(const app_t *a, int weight, char *out, size_t n)
  */
 void cli_exec(app_t *a, const char *line, char *out, size_t n)
 {
-    char cmd[8] = "", p1[12] = "", p2[4] = "";
+    char cmd[12] = "", p1[12] = "", p2[4] = "";
     /* field widths prevent overflow of the small buffers */
-    sscanf(line, "%7s %11s %3s", cmd, p1, p2);
+    sscanf(line, "%11s %11s %3s", cmd, p1, p2);
     char *end;
     long v = strtol(p1, &end, 10);
     int has = p1[0] && !*end;          /* p1 is present and a whole number */
@@ -74,6 +76,16 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
     }
     else if (!strcmp(cmd, "cal"))
         ok = has && v > 0 && v <= CAPACITY_G && scale_calibrate(s, (int32_t)v);
+    else if (!strcmp(cmd, "save")) ok = storage_save(a);
+    else if (!strcmp(cmd, "defaults")) {
+        /* factory settings, calibration erased */
+        if (strcmp(p1, "yes")) { snprintf(out, n, "type: defaults yes\r\n"); return; }
+        app_set_channel(a, LC_CHANNEL);
+        app_set_filter(a, FILTER_TAPS, FILTER_STAGES);
+        app_set_rate(a, ADC_SPS);
+        app_set_gain(a, ADC_GAIN);
+        ok = !a->store || storage_save(a);
+    }
     else if (!strcmp(cmd, "ch"))   ok = has && app_set_channel(a, (int)v);
     else if (!strcmp(cmd, "rate")) ok = has && app_set_rate(a, (int)v);
     else if (!strcmp(cmd, "gain")) {
@@ -91,5 +103,10 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
     }
     else { snprintf(out, n, "ERR, type help\r\n"); return; }
 
-    snprintf(out, n, "%s %s CH%d\r\n", ok ? "OK" : "ERR", cmd, a->ch + 1);
+    /* calibration changes are saved at once */
+    const char *note = "";
+    if (ok && a->store && (!strcmp(cmd, "cal") || (!strcmp(cmd, "zero") && s->calibrated)))
+        note = storage_save(a) ? ", saved" : ", SAVE FAILED";
+
+    snprintf(out, n, "%s %s CH%d%s\r\n", ok ? "OK" : "ERR", cmd, a->ch + 1, note);
 }

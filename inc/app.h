@@ -15,9 +15,12 @@
  * gain    : 1, 2, 64 or 128
  * sps     : 10 or 80
  */
+typedef struct storage_io storage_io_t;   /* defined in storage.h */
+
 typedef struct {
     const ads1232_io_t *io;
     scale_t scale[2];
+    const storage_io_t *store;  /* NULL = nothing is saved */
     int ch;         /* selected channel: 0 = CH1, 1 = CH2 */
     int discard;
     int gain, sps;

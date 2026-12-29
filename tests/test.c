@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "cli.h"
+#include "storage.h"
 
 /* Simulated ADS1232 */
 static int32_t level[2] = { 8000, -3000 };
@@ -31,6 +32,18 @@ static void m_gain(int a, int b) { g1 = a; g0 = b; }
 static void m_speed(int f) { fast = f; }
 static void m_delay(uint32_t u) { (void)u; }
 static const ads1232_io_t io = { m_sclk, m_pdwn, m_a0, m_dout, m_delay, m_gain, m_speed };
+
+/* Fake flash; fail_write simulates a power cut in the middle of a save. */
+static uint8_t flash[2][STORAGE_PAGE_SIZE];
+static int fail_write;
+static void f_read(int p, void *d, size_t n) { memcpy(d, flash[p], n); }
+static bool f_erase(int p) { memset(flash[p], 0xFF, sizeof flash[p]); return true; }
+static bool f_write(int p, const void *s, size_t n)
+{
+    memcpy(flash[p], s, fail_write ? n / 2 : n);
+    return !fail_write;
+}
+static const storage_io_t store = { f_read, f_erase, f_write };
 
 static app_t a;
 static char reply[320];
@@ -107,6 +120,31 @@ int main(void)
     assert(scale_counts(&f) < 80000);
     scale_push(&f, 80000);
     assert(scale_counts(&f) == 80000);
+
+    /* calibrate, restart, and find everything again */
+    memset(flash, 0xFF, sizeof flash);
+    app_init(&a, &io, 1);
+    assert(!storage_start(&a, &store));
+    level[0] = 1000; run(); assert(cmd("zero", "OK"));
+    level[0] = 2001000; run(); assert(cmd("cal 2000", "saved"));
+    assert(cmd("filter 4", "OK") && cmd("rate 10", "OK") && cmd("save", "OK"));
+    app_init(&a, &io, 2);
+    assert(storage_start(&a, &store));
+    assert(a.ch == 0 && a.sps == 10 && a.taps == 8 && a.stages == 4 && a.gain == 128);
+    run();
+    assert(cmd("w", "net=2000 g"));
+
+    /* an interrupted save keeps the previous record */
+    fail_write = 1;
+    assert(cmd("filter 1", "OK") && cmd("save", "ERR"));
+    fail_write = 0;
+    app_init(&a, &io, 1);
+    assert(storage_start(&a, &store) && a.taps == 8);
+
+    assert(cmd("defaults", "defaults yes"));
+    assert(cmd("defaults yes", "OK"));
+    app_init(&a, &io, 1);
+    assert(storage_start(&a, &store) && a.sps == 80 && !a.scale[0].calibrated);
 
     puts("all tests passed");
     return 0;

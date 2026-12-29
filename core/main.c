@@ -6,8 +6,10 @@
 #include "stm32f1xx_hal.h"
 #include "app.h"
 #include "cli.h"
+#include "storage.h"
 
 extern const ads1232_io_t board_io;
+extern const storage_io_t board_flash;
 void board_gpio_init(void);
 void board_uart_init(void);
 void board_uart_poll(app_t *a);
@@ -47,6 +49,7 @@ int main(void)
     board_gpio_init();
     board_uart_init();
     app_init(&app, &board_io, LC_CHANNEL);
+    storage_start(&app, &board_flash);   /* last saved calibration and settings */
     /* Main loop. */
     for (;;) {
         app_poll(&app);

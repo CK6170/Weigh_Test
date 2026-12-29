@@ -17,8 +17,7 @@ tests/        PC tests with a simulated ADC
 - Do not change chip option bytes or read protection without asking.
 
 ## Still missing
-Real pin map, Saving calibration to flash,
-periodic ADC offset calibration, watchdog, SPEED/GAIN pin setup.
+Real pin map, periodic ADC offset calibration, watchdog, SPEED/GAIN pin setup.
 
 ## Build
 `cmake --preset Debug && cmake --build --preset Debug`
@@ -34,3 +33,7 @@ SPEED/GAIN1/GAIN0 are assumed wired to the MCU (PB12-14 are placeholders).
 ## Protocol
 No Modbus. Text commands (src/cli.c) over RS-485 via a UART, half duplex.
 DE pin PA8 is a placeholder.
+
+## Storage
+src/storage.c: record with CRC in two alternating 1 KB pages at 0x0800F800.
+Bump VERSION when the record changes. Never write flash in the main loop.
