@@ -175,11 +175,11 @@ int main(void)
     app_init(&a, &io, 2);
     assert(storage_start(&a, &store));
     assert(a.ch == 0 && a.sps == 10 && a.taps == 8 && a.stages == 4 && a.gain == 128);
-    assert(a.initial_zero == INITIAL_ZERO_PENDING);
+    assert(a.initial_zero[0] == INITIAL_ZERO_PENDING);
     for (int i = 0; i < 15; i++) { now += 12; app_poll(&a); }
     assert(cmd("w", "initial zero pending"));
     run();
-    assert(a.initial_zero == INITIAL_ZERO_DONE);
+    assert(a.initial_zero[0] == INITIAL_ZERO_DONE);
     assert(cmd("w", "net=0 g") && strstr(reply, "center zero"));
     assert(app_set_filter(&a, 8, 4));
     now += 12; app_poll(&a);
@@ -295,14 +295,81 @@ int main(void)
     app_init(&a, &io, 1);
     assert(storage_start(&a, &store));
     level[0] = -0x800000; run();
-    assert(a.initial_zero == INITIAL_ZERO_PENDING && cmd("w", "adc saturated"));
+    assert(a.initial_zero[0] == INITIAL_ZERO_PENDING && cmd("w", "adc saturated"));
     level[0] = 2252000; run();
-    assert(a.initial_zero == INITIAL_ZERO_OUT_OF_RANGE);
-    assert(cmd("w", "net=2250 g") && strstr(reply, "initial zero out of range"));
-    level[0] = 0x7FFFFF; run(); assert(cmd("w", "overload"));
+    assert(a.initial_zero[0] == INITIAL_ZERO_OUT_OF_RANGE);
+    assert(cmd("w", "zero error") && cmd("t", "err"));
+    level[0] = 0x7FFFFF; run(); assert(cmd("w", "adc saturated"));
     level[0] = 101000; run();
-    assert(a.initial_zero == INITIAL_ZERO_OUT_OF_RANGE && a.scale[0].zero_offset == 0);
-    assert(cmd("z", "ok") && a.initial_zero == INITIAL_ZERO_NONE);
+    assert(a.initial_zero[0] == INITIAL_ZERO_DONE && cmd("w", "net=0 g"));
+    assert(cmd("z", "ok") && a.initial_zero[0] == INITIAL_ZERO_NONE);
+
+    /* "z" and tracking are centred on the initial zero, not on zcal */
+    {
+        memset(flash, 0xFF, sizeof flash);
+        app_init(&a, &io, 1);
+        assert(!storage_start(&a, &store));
+        level[0] = 1000; level[1] = 1000; run();
+        assert(cmd("zero", "ok")); level[0] = 2001000; run(); assert(cmd("cal 2000", "ok"));
+        assert(cmd("ch 2", "ok")); run(); assert(cmd("zero", "ok"));
+        level[1] = 2001000; run(); assert(cmd("cal 2000", "ok") && cmd("ch 1", "ok"));
+        assert(cmd("save", "ok"));
+        level[0] = 1000 + 1000000;                    /* 1000 g at power-up */
+        level[1] = 1000 + 500000;
+        app_init(&a, &io, 1);
+        assert(storage_start(&a, &store));
+        run();
+        assert(a.initial_zero[0] == INITIAL_ZERO_DONE && cmd("w", "net=0 g"));
+        level[0] += 100000; run();                    /* +100 g: inside 2 % */
+        assert(cmd("z", "ok") && cmd("w", "net=0 g"));
+        level[0] = 1000 + 1000000 + 400000; run();    /* 400 g above initial zero */
+        assert(cmd("z", "err"));
+
+        /* channel 2 is zeroed when first selected, and only then */
+        assert(a.initial_zero[1] == INITIAL_ZERO_PENDING);
+        assert(cmd("ch 2", "ok")); run();
+        assert(a.initial_zero[1] == INITIAL_ZERO_DONE && cmd("w", "net=0 g"));
+        level[1] += 1000000; run();
+        assert(cmd("ch 1", "ok")); run(); assert(cmd("ch 2", "ok")); run();
+        assert(cmd("w", "net=1000 g"));
+    }
+
+    /* tracking still works around a large initial zero */
+    scale_init(&f);
+    assert(scale_set_filter(&f, 1, 1));
+    f.calibrated = true;
+    f.counts_per_g = 1000.0f;
+    for (int i = 0; i < STABLE_LEN; i++) scale_push(&f, 1000000);
+    assert(scale_initial_zero(&f));
+    for (int i = 0; i < STABLE_LEN; i++) scale_push(&f, 1001000);
+    scale_track_zero(&f, 1000);
+    scale_track_zero(&f, 1200);
+    assert(f.zero_offset == 1000500);
+
+    /* stream raw: every conversion, numbered; the oldest is dropped */
+    {
+        char report[64];
+        app_init(&a, &io, 1);
+        level[0] = 1234; run();
+        assert(cmd("stream raw", "ok stream raw"));
+        assert(!cli_stream_poll(&a, report, sizeof report));
+        int got = 0;
+        for (int i = 0; i < 40; i++) {
+            now += 12; app_poll(&a);
+            while (cli_stream_poll(&a, report, sizeof report)) {
+                char want[32];
+                snprintf(want, sizeof want, "%d,1234\r\n", got++);
+                assert(!strcmp(report, want));
+            }
+        }
+        assert(got >= 39);
+        for (int i = 0; i < 20; i++) { now += 12; app_poll(&a); }
+        assert(cli_stream_poll(&a, report, sizeof report));
+        unsigned long first; assert(sscanf(report, "%lu,", &first) == 1);
+        assert(first >= (unsigned long)got + 11);      /* gap shows the loss */
+        assert(cmd("stream off", "ok"));
+        assert(!cli_stream_poll(&a, report, sizeof report));
+    }
 
     /* ADC faults: silent, stuck low, and recovery */
     for (int fault = 1; fault <= 2; fault++) {

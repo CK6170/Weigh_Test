@@ -147,6 +147,7 @@ bool scale_zero(scale_t *s)
     reset_tracking(s);
     s->zero_counts = scale_counts(s);
     s->zero_offset = 0;
+    s->zero_ref = 0;
     s->tare_g = 0;
     s->preset_tare = false;
     return true;
@@ -156,13 +157,14 @@ bool scale_zero(scale_t *s)
  * Operating zero (the "z" command). Does not change the calibration.
  * Clears the tare.
  * @return false if uncalibrated, unstable, saturated, or further than
- *         ZERO_RANGE_PCT of capacity from the calibration zero
+ *         ZERO_RANGE_PCT of capacity from the initial zero (the calibration
+ *         zero if there was no initial zero)
  */
 bool scale_rezero(scale_t *s)
 {
     if (!s->calibrated || !scale_stable(s) || scale_saturated(s)) return false;
     int32_t offset = scale_counts(s) - s->zero_counts;
-    float g = fabsf((float)offset / s->counts_per_g);
+    float g = fabsf((float)(offset - s->zero_ref) / s->counts_per_g);
     if (g > CAPACITY_G * ZERO_RANGE_PCT / 100.0f) return false;
     reset_tracking(s);
     s->zero_offset = offset;
@@ -181,6 +183,7 @@ bool scale_initial_zero(scale_t *s)
         g > CAPACITY_G * INITIAL_ZERO_MAX_PCT / 100.0f) return false;
     reset_tracking(s);
     s->zero_offset = offset;
+    s->zero_ref = offset;
     return true;
 }
 
@@ -192,7 +195,7 @@ void scale_track_zero(scale_t *s, uint32_t now_ms)
     float limit = k * CAPACITY_G * ZERO_RANGE_PCT / 100.0f;
     if (!s->calibrated || s->tare_g || !scale_stable(s) || scale_saturated(s) ||
         fabsf((float)error) > k * DIVISION_G / 2.0f ||
-        fabsf((float)s->zero_offset) > limit || !error) {
+        fabsf((float)(s->zero_offset - s->zero_ref)) > limit || !error) {
         reset_tracking(s);
         return;
     }
@@ -209,7 +212,7 @@ void scale_track_zero(scale_t *s, uint32_t now_ms)
     s->track_ms = now_ms;
     s->track_credit += (float)elapsed * (k * DIVISION_G / 2000.0f);
     float remaining = fabsf((float)error);
-    float bound = limit - (float)direction * (float)s->zero_offset;
+    float bound = limit - (float)direction * (float)(s->zero_offset - s->zero_ref);
     float allowed = fminf(s->track_credit, fminf(remaining, bound));
     int32_t step = (int32_t)allowed;
     s->zero_offset += direction * step;
@@ -263,5 +266,6 @@ bool scale_calibrate(scale_t *s, int32_t known_g)
     s->counts_per_g = (float)d / (float)known_g; /* sign handles reversed wiring */
     s->calibrated = true;
     s->zero_offset = 0;
+    s->zero_ref = 0;
     return true;
 }

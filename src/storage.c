@@ -73,7 +73,9 @@ bool storage_start(app_t *a, const storage_io_t *io)
         a->scale[i].counts_per_g = k;
         a->scale[i].calibrated = true;
     }
-    if (a->scale[a->ch].calibrated) a->initial_zero = INITIAL_ZERO_PENDING;
+    /* each channel gets its initial zero the first time it is read */
+    for (int i = 0; i < 2; i++)
+        if (a->scale[i].calibrated) a->initial_zero[i] = INITIAL_ZERO_PENDING;
     return true;
 }
 

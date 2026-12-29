@@ -32,6 +32,8 @@ typedef struct {
     float   counts_per_g;    /* from span calibration */
     int32_t zero_offset;     /* operating zero, relative to zero_counts */
     int32_t tare_g;
+    int32_t zero_ref;        /* initial zero, relative to zero_counts; the
+                                "z" and tracking range is centred on it */
     bool    preset_tare;     /* tare was typed in, not weighed */
     int32_t last_raw;        /* latest unfiltered sample */
     bool    calibrated;

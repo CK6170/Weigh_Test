@@ -1,8 +1,9 @@
 # Two-channel weighing board (firmware)
 
-## Hardware (from seller brochure, not yet verified on a board)
-STM32F103C8T6, ADS1232 (24-bit, 2 channels), REF5025, RS-485, 12/24 V, SWD header.
-No schematic. Pins in port/port_stm32.c are PLACEHOLDERS: never treat them as real.
+## Hardware (from schematic two_weight_sch_V2, not yet verified on a board)
+STM32F103C8T6, ADS1232 (24-bit, 2 channels), REF5025, SP485 RS-485, SWD header.
+ADC: DOUT PA4, SCLK PA5, PDWN PA6, SPEED PA7, GAIN1 PB0, GAIN0 PB1, A0 PB2.
+Console: USART3 PB10/PB11 (header H5, TTL). RS-485 (USART1 PA9/PA10) is unused.
 
 ## Layout
 inc/config.h  channel, capacity, division, filter
@@ -17,7 +18,7 @@ tests/        PC tests with a simulated ADC
 - Do not change chip option bytes or read protection without asking.
 
 ## Still missing
-Real pin map, periodic ADC offset calibration, SPEED/GAIN pin setup.
+Verification on the board, periodic ADC offset calibration.
 
 ## Build
 `cmake --preset Debug && cmake --build --preset Debug`
@@ -26,30 +27,19 @@ Define PINS_CONFIRMED only after the pin map is verified on the real board.
 No CubeMX .ioc file: the project was assembled by hand from ST's repositories.
 
 ## Console
-src/cli.c: text commands on USART1 (PA9/PA10, 115200, unverified).
+src/cli.c: text commands on USART3, 115200 8N1. No Modbus.
 tools/sim.c: same commands on the PC (`make sim`).
-SPEED/GAIN1/GAIN0 are assumed wired to the MCU (PB12-14 are placeholders).
-
-## Protocol
-No Modbus. Text commands (src/cli.c) over RS-485 via a UART, half duplex.
-DE pin PA8 is a placeholder.
 
 ## Storage
 src/storage.c: record with CRC in two alternating 1 KB pages at 0x0800F800.
 Bump VERSION when the record changes. Never write flash in the main loop.
 
 ## Zero behavior
-After restoring calibration, the selected channel waits for a stable, unsaturated
-reading and attempts initial zero once, from -5% to +15% of capacity relative to
-calibration zero. Outside that range, it retains calibration zero and reports
-initial zero out of range. Loads inside the range can be zeroed: start with an
-empty platform. Initial zero and tracking offsets are not saved.
-The stable, calibrated center-of-zero indication uses unrounded gross weight
-within +/-0.25 division. Untared, stable zero tracking operates within
-0.5 division at up to 0.5 division/second, bounded to +/-2% of capacity
-relative to calibration zero. It does not track when the initial offset is
-already outside that bound.
-These settings are provisional and do not establish legal-for-trade compliance.
+Each calibrated channel gets an initial zero the first time it is read
+(-5% to +15% of capacity from calibration zero); out of range shows an error and
+is retried. "z" and zero tracking are limited to +/-2% around the initial zero.
+Tracking: stable, untared, within 0.5 d, at up to 0.5 d/s.
+Center of zero: +/-0.25 d. Provisional, not legal-for-trade verified.
 
 ## Safety
 ADC timeout and stuck-DOUT detection in src/app.c. IWDG (about 2 s) is

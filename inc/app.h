@@ -35,8 +35,12 @@ typedef enum {
     CLI_STREAM_OFF,
     CLI_STREAM_B,
     CLI_STREAM_W,
-    CLI_STREAM_BOTH
+    CLI_STREAM_BOTH,
+    CLI_STREAM_RAW          /* every conversion */
 } cli_stream_mode_t;
+
+/* Conversions waiting to be sent by "stream raw". */
+#define RAW_QUEUE 8
 
 typedef struct {
     const ads1232_io_t *io;
@@ -49,9 +53,13 @@ typedef struct {
     bool adc_fault;      /* no data, or DOUT stuck low */
     uint32_t last_ms;    /* time of the last conversion */
     bool adc_cal;   /* run ADC offset calibration on a settled sample */
-    initial_zero_state_t initial_zero;
+    initial_zero_state_t initial_zero[2];   /* per channel */
     cli_stream_mode_t stream_mode;
     uint32_t stream_last_ms;
+    /* ring of raw samples; if it fills, the oldest is dropped and the
+       sample number shows the gap */
+    int32_t raw_q[RAW_QUEUE];
+    uint32_t raw_in, raw_out;   /* samples queued / sent */
 } app_t;
 
 void app_init(app_t *a, const ads1232_io_t *io, int channel);  /* 1 or 2 */

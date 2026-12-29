@@ -2,11 +2,11 @@
  * @file  port_stm32.c
  * STM32F103 pin, delay and UART code (ST HAL).
  *
- * RS-485: the MCU UART (TTL) goes to a transceiver on the board. Half duplex,
- * so received characters are not echoed.
+ * Console: 3.3 V TTL on header H5, USART3 (PB10 = TX, PB11 = RX).
+ * The on-board RS-485 transceiver (USART1, PA9/PA10) is not used.
  *
- * WARNING: the ADS1232 pins are PLACEHOLDERS; UART and DE pins are assumed.
- * Verify them on the board before defining PINS_CONFIRMED.
+ * Pins are from the schematic "two_weight_sch_V2" (title block V1.0). They are
+ * not yet measured on a board: check them before defining PINS_CONFIRMED.
  */
 #include "stm32f1xx_hal.h"
 #include "cli.h"
@@ -14,22 +14,22 @@
 #include <string.h>
 
 /* ADS1232 data and control pins. */
-#define SCLK_PORT GPIOB
-#define SCLK_PIN  GPIO_PIN_0    /* TODO */
-#define DOUT_PORT GPIOB
-#define DOUT_PIN  GPIO_PIN_1    /* TODO */
-#define PDWN_PORT GPIOB
-#define PDWN_PIN  GPIO_PIN_10   /* TODO */
+#define SCLK_PORT GPIOA
+#define SCLK_PIN  GPIO_PIN_5
+#define DOUT_PORT GPIOA
+#define DOUT_PIN  GPIO_PIN_4
+#define PDWN_PORT GPIOA
+#define PDWN_PIN  GPIO_PIN_6
 #define A0_PORT   GPIOB
-#define A0_PIN    GPIO_PIN_11   /* TODO */
+#define A0_PIN    GPIO_PIN_2    /* low = CH1 */
 
 /* ADS1232 configuration pins. */
-#define SPEED_PORT GPIOB
-#define SPEED_PIN  GPIO_PIN_12  /* TODO */
+#define SPEED_PORT GPIOA
+#define SPEED_PIN  GPIO_PIN_7
 #define GAIN1_PORT GPIOB
-#define GAIN1_PIN  GPIO_PIN_13  /* TODO */
+#define GAIN1_PIN  GPIO_PIN_0
 #define GAIN0_PORT GPIOB
-#define GAIN0_PIN  GPIO_PIN_14  /* TODO */
+#define GAIN0_PIN  GPIO_PIN_1
 
 /* Pin functions for ads1232_io_t, see ads1232.h. */
 static void gain(int g1, int g0)
@@ -42,9 +42,9 @@ static void sclk(int v) { HAL_GPIO_WritePin(SCLK_PORT, SCLK_PIN, v ? GPIO_PIN_SE
 static void pdwn(int v) { HAL_GPIO_WritePin(PDWN_PORT, PDWN_PIN, v ? GPIO_PIN_SET : GPIO_PIN_RESET); }
 static void a0(int v)   { HAL_GPIO_WritePin(A0_PORT, A0_PIN, v ? GPIO_PIN_SET : GPIO_PIN_RESET); }
 static int  dout(void)  { return HAL_GPIO_ReadPin(DOUT_PORT, DOUT_PIN) == GPIO_PIN_SET; }
-/* Approximate busy-wait; check the SCLK timing on an oscilloscope. */
 static uint32_t millis(void) { return HAL_GetTick(); }
 
+/* Approximate busy-wait; check the SCLK timing on an oscilloscope. */
 static void delay_us(uint32_t us)
 {
     for (volatile uint32_t i = us * (SystemCoreClock / 4000000u); i; i--) { }
@@ -53,11 +53,12 @@ static void delay_us(uint32_t us)
 /* Order must match the members of ads1232_io_t. */
 const ads1232_io_t board_io = { sclk, pdwn, a0, dout, delay_us, gain, speed, millis };
 
-/* Configure the ADC pins. Only GPIOB is clocked here. */
+/* Configure the ADC pins, on ports A and B. */
 void board_gpio_init(void)
 {
     GPIO_InitTypeDef g = {0};
-    __HAL_RCC_GPIOB_CLK_ENABLE();   /* update if the pins move to another port */
+    __HAL_RCC_GPIOA_CLK_ENABLE();
+    __HAL_RCC_GPIOB_CLK_ENABLE();
     g.Mode = GPIO_MODE_OUTPUT_PP;
     g.Speed = GPIO_SPEED_FREQ_LOW;
     g.Pin = SCLK_PIN; HAL_GPIO_Init(SCLK_PORT, &g);
@@ -71,10 +72,7 @@ void board_gpio_init(void)
     g.Pin = DOUT_PIN; HAL_GPIO_Init(DOUT_PORT, &g);
 }
 
-/* Text commands over RS-485. USART1: PA9 = TX, PA10 = RX, 115200 8N1.
-   DE drives the transceiver DE and /RE pins together. Verify all three. */
-#define DE_PORT GPIOA
-#define DE_PIN  GPIO_PIN_8   /* TODO */
+/* Text commands on USART3: PB10 = TX, PB11 = RX, 115200 8N1. */
 /* rx is a ring buffer: the interrupt writes at rx_head, the main loop reads at rx_tail. */
 static UART_HandleTypeDef uart;
 static volatile uint8_t rx[128];
@@ -84,24 +82,19 @@ static size_t stream_len, stream_pos;
 static uint32_t stream_started_ms;
 
 /* Store one received byte. Bytes are dropped if the buffer is full. */
-void USART1_IRQHandler(void)
+void USART3_IRQHandler(void)
 {
-    uint32_t sr = USART1->SR;
+    uint32_t sr = USART3->SR;
     if (sr & (USART_SR_RXNE | USART_SR_ORE)) {
-        uint8_t c = (uint8_t)USART1->DR;       /* also clears overrun */
+        uint8_t c = (uint8_t)USART3->DR;       /* also clears overrun */
         if (rx_head - rx_tail < sizeof rx) rx[rx_head++ % sizeof rx] = c;
     }
 }
 
-/**
- * Send a string over RS-485: drive the bus, send, release it.
- * HAL_UART_Transmit returns only after the last stop bit has left.
- */
+/* Send a string and wait until it has left. */
 static void uart_send(const char *s)
 {
-    HAL_GPIO_WritePin(DE_PORT, DE_PIN, GPIO_PIN_SET);
     HAL_UART_Transmit(&uart, (const uint8_t *)s, (uint16_t)strlen(s), 100);
-    HAL_GPIO_WritePin(DE_PORT, DE_PIN, GPIO_PIN_RESET);
 }
 
 /* Send periodic reports incrementally so ADC polling continues between bytes. */
@@ -111,12 +104,10 @@ static bool uart_stream_busy(app_t *a)
     if (stream_pos < stream_len && (uart.Instance->SR & USART_SR_TXE))
         uart.Instance->DR = (uint8_t)stream_out[stream_pos++];
     if (stream_pos == stream_len && (uart.Instance->SR & USART_SR_TC)) {
-        HAL_GPIO_WritePin(DE_PORT, DE_PIN, GPIO_PIN_RESET);
         stream_len = 0;
         return false;
     }
     if (HAL_GetTick() - stream_started_ms >= 100u) {
-        HAL_GPIO_WritePin(DE_PORT, DE_PIN, GPIO_PIN_RESET);
         stream_len = 0;
         a->stream_mode = CLI_STREAM_OFF;
         uart_send("err stream transmit timeout\r\n");
@@ -125,20 +116,17 @@ static bool uart_stream_busy(app_t *a)
     return true;
 }
 
-/* Set up PA9/PA10, USART1 and the receive interrupt, then print a banner. */
+/* Set up PB10/PB11, USART3 and the receive interrupt, then print a banner. */
 void board_uart_init(void)
 {
-    __HAL_RCC_GPIOA_CLK_ENABLE();
-    __HAL_RCC_USART1_CLK_ENABLE();
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+    __HAL_RCC_USART3_CLK_ENABLE();
     GPIO_InitTypeDef g = {0};
-    HAL_GPIO_WritePin(DE_PORT, DE_PIN, GPIO_PIN_RESET);   /* listen */
-    g.Pin = DE_PIN; g.Mode = GPIO_MODE_OUTPUT_PP; g.Speed = GPIO_SPEED_FREQ_LOW;
-    HAL_GPIO_Init(DE_PORT, &g);
-    g.Pin = GPIO_PIN_9;  g.Mode = GPIO_MODE_AF_PP; g.Speed = GPIO_SPEED_FREQ_HIGH;
-    HAL_GPIO_Init(GPIOA, &g);
-    g.Pin = GPIO_PIN_10; g.Mode = GPIO_MODE_INPUT; g.Pull = GPIO_PULLUP;
-    HAL_GPIO_Init(GPIOA, &g);
-    uart.Instance = USART1;
+    g.Pin = GPIO_PIN_10; g.Mode = GPIO_MODE_AF_PP; g.Speed = GPIO_SPEED_FREQ_HIGH;
+    HAL_GPIO_Init(GPIOB, &g);
+    g.Pin = GPIO_PIN_11; g.Mode = GPIO_MODE_INPUT; g.Pull = GPIO_PULLUP;
+    HAL_GPIO_Init(GPIOB, &g);
+    uart.Instance = USART3;
     uart.Init.BaudRate = 115200;
     uart.Init.WordLength = UART_WORDLENGTH_8B;
     uart.Init.StopBits = UART_STOPBITS_1;
@@ -148,7 +136,7 @@ void board_uart_init(void)
     uart.Init.OverSampling = UART_OVERSAMPLING_16;
     HAL_UART_Init(&uart);
     __HAL_UART_ENABLE_IT(&uart, UART_IT_RXNE);
-    HAL_NVIC_EnableIRQ(USART1_IRQn);
+    HAL_NVIC_EnableIRQ(USART3_IRQn);
     if (__HAL_RCC_GET_FLAG(RCC_FLAG_IWDGRST))
         uart_send("\r\nrestarted by watchdog");
     __HAL_RCC_CLEAR_RESET_FLAGS();
@@ -179,7 +167,6 @@ void board_uart_poll(app_t *a)
         stream_len = strlen(stream_out);
         stream_pos = 0;
         stream_started_ms = HAL_GetTick();
-        HAL_GPIO_WritePin(DE_PORT, DE_PIN, GPIO_PIN_SET);
     }
 }
 

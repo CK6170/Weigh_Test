@@ -1,8 +1,9 @@
 # Two-channel weighing board (firmware)
 
-## Hardware (from seller brochure, not yet verified on a board)
-STM32F103C8T6, ADS1232 (24-bit, 2 channels), REF5025, RS-485, 12/24 V, SWD header.
-No schematic. Pins in port/port_stm32.c are PLACEHOLDERS: never treat them as real.
+## Hardware (from schematic two_weight_sch_V2, not yet verified on a board)
+STM32F103C8T6, ADS1232 (24-bit, 2 channels), REF5025, SP485 RS-485, SWD header.
+ADC: DOUT PA4, SCLK PA5, PDWN PA6, SPEED PA7, GAIN1 PB0, GAIN0 PB1, A0 PB2.
+Console: USART3 PB10/PB11 (header H5, TTL). RS-485 (USART1 PA9/PA10) is unused.
 
 ## Layout
 inc/config.h  channel, capacity, division, filter
@@ -17,7 +18,7 @@ tests/        PC tests with a simulated ADC
 - Do not change chip option bytes or read protection without asking.
 
 ## Still missing
-Real pin map, periodic ADC offset calibration, SPEED/GAIN pin setup.
+Verification on the board, periodic ADC offset calibration.
 
 ## Build
 `cmake --preset Debug && cmake --build --preset Debug`
@@ -26,13 +27,8 @@ Define PINS_CONFIRMED only after the pin map is verified on the real board.
 No CubeMX .ioc file: the project was assembled by hand from ST's repositories.
 
 ## Console
-src/cli.c: text commands on USART1 (PA9/PA10, 115200, unverified).
+src/cli.c: text commands on USART3, 115200 8N1. No Modbus.
 tools/sim.c: same commands on the PC (`make sim`).
-SPEED/GAIN1/GAIN0 are assumed wired to the MCU (PB12-14 are placeholders).
-
-## Protocol
-No Modbus. Text commands (src/cli.c) over RS-485 via a UART, half duplex.
-DE pin PA8 is a placeholder.
 
 ## Storage
 src/storage.c: record with CRC in two alternating 1 KB pages at 0x0800F800.

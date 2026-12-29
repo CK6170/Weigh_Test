@@ -24,9 +24,10 @@
 #define FILTER_MAX_TAPS   32    /* sets RAM use */
 #define FILTER_MAX_STAGES 4
 #define STABLE_LEN        16    /* filtered outputs checked for stability */
-#define ZERO_RANGE_PCT    2     /* "z" limit: +/- % of capacity from calibration zero */
+#define ZERO_RANGE_PCT    2     /* "z" and tracking limit, +/- % of capacity */
 #define STABLE_BAND_G     DIVISION_G     /* max spread inside the filter window */
-/* Initial zero is relative to calibration zero; tracking stays within ZERO_RANGE_PCT. */
+/* Initial zero range is relative to calibration zero. "z" and tracking are then
+   limited to ZERO_RANGE_PCT around the initial zero. */
 #define INITIAL_ZERO_MIN_PCT (-5)
 #define INITIAL_ZERO_MAX_PCT 15
 #endif

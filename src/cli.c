@@ -15,7 +15,7 @@ static const char HELP[] =
     "calibration: zero, then cal <grams> (saved automatically)\r\n"
     "save | defaults yes | x (eeprom) | n (eeprom hex)\r\n"
     "ch 1|2 | gain 1|2|64|128 | rate 10|80 | info\r\n"
-    "stream b|w|both|off (every 250 ms)\r\n"
+    "stream b|w|both (every 250 ms) | stream raw (every sample) | stream off\r\n"
     "filter 0..4 (0=3x4 1=4x3 2=6x2 3=4x4 4=8x4) | filter <taps> <stages>\r\n";
 
 /* Format the reply for "b" (weight = 0) or "w" (weight = 1). */
@@ -32,24 +32,33 @@ static void show(const app_t *a, int weight, char *out, size_t n)
                  ch, (long)s->last_raw, (long)scale_counts(s));
     else if (!s->calibrated)
         snprintf(out, n, "ch%d not calibrated\r\n", ch);
-    else if (a->initial_zero == INITIAL_ZERO_PENDING && scale_saturated(s))
+    else if (a->initial_zero[a->ch] != INITIAL_ZERO_NONE &&
+             a->initial_zero[a->ch] != INITIAL_ZERO_DONE && scale_saturated(s))
         snprintf(out, n, "ch%d adc saturated\r\n", ch);
-    else if (a->initial_zero == INITIAL_ZERO_PENDING)
+    else if (a->initial_zero[a->ch] == INITIAL_ZERO_OUT_OF_RANGE)
+        snprintf(out, n, "ch%d zero error, unload the platform\r\n", ch);
+    else if (a->initial_zero[a->ch] == INITIAL_ZERO_PENDING)
         snprintf(out, n, "ch%d initial zero pending\r\n", ch);
     else if (!s->hist_n)
         snprintf(out, n, "ch%d filter settling\r\n", ch);
     else
-        snprintf(out, n, "ch%d net=%ld g %s=%ld g %s%s%s%s\r\n",
+        snprintf(out, n, "ch%d net=%ld g %s=%ld g %s%s%s\r\n",
                  ch, (long)scale_net_g(s), s->preset_tare ? "pt" : "tare",
                  (long)s->tare_g, scale_stable(s) ? "stable" : "moving",
                  scale_overload(s) ? " overload" : "",
-                 scale_center_zero(s) ? " center zero" : "",
-                 a->initial_zero == INITIAL_ZERO_OUT_OF_RANGE ?
-                 " initial zero out of range" : "");
+                 scale_center_zero(s) ? " center zero" : "");
 }
 
 bool cli_stream_poll(app_t *a, char *out, size_t n)
 {
+    if (a->stream_mode == CLI_STREAM_RAW) {
+        /* one "number,counts" line per conversion */
+        if (a->raw_out == a->raw_in) return false;
+        snprintf(out, n, "%lu,%ld\r\n", (unsigned long)a->raw_out,
+                 (long)a->raw_q[a->raw_out % RAW_QUEUE]);
+        a->raw_out++;
+        return true;
+    }
     uint32_t now = a->io->millis();
     if (a->stream_mode == CLI_STREAM_OFF || now - a->stream_last_ms < CLI_STREAM_INTERVAL_MS)
         return false;
@@ -93,13 +102,15 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
         if (!strcmp(p1, "b")) mode = CLI_STREAM_B;
         else if (!strcmp(p1, "w")) mode = CLI_STREAM_W;
         else if (!strcmp(p1, "both")) mode = CLI_STREAM_BOTH;
+        else if (!strcmp(p1, "raw")) mode = CLI_STREAM_RAW;
         else if (!strcmp(p1, "off")) mode = CLI_STREAM_OFF;
         else valid = false;
         if (!valid) {
-            snprintf(out, n, "err, type: stream b|w|both|off\r\n");
+            snprintf(out, n, "err, type: stream b|w|both|raw|off\r\n");
             return;
         }
         a->stream_mode = mode;
+        a->raw_in = a->raw_out = 0;       /* numbering starts at 0 */
         a->stream_last_ms = a->io->millis();
         snprintf(out, n, "ok stream %s\r\n", p1);
         return;
@@ -114,7 +125,10 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
     if (!strcmp(cmd, "z"))         ok = scale_rezero(s);
     else if (!strcmp(cmd, "zero")) ok = scale_zero(s);
     else if (!strcmp(cmd, "t")) {
-        if (!p1[0]) ok = scale_tare(s);
+        /* no weighed tare before the initial zero is done */
+        bool zeroed = a->initial_zero[a->ch] == INITIAL_ZERO_NONE ||
+                      a->initial_zero[a->ch] == INITIAL_ZERO_DONE;
+        if (!p1[0]) ok = zeroed && scale_tare(s);
         else ok = has && v >= 0 && v <= CAPACITY_G && scale_preset_tare(s, (int32_t)v);
     }
     else if (!strcmp(cmd, "cal"))
@@ -147,7 +161,7 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
     else { snprintf(out, n, "err, type help\r\n"); return; }
 
     if (ok && (!strcmp(cmd, "z") || !strcmp(cmd, "zero") || !strcmp(cmd, "cal")))
-        a->initial_zero = INITIAL_ZERO_NONE;
+        a->initial_zero[a->ch] = INITIAL_ZERO_NONE;
 
     /* calibration changes are saved at once */
     const char *note = "";

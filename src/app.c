@@ -30,7 +30,7 @@ static void restart_filter(app_t *a);
 bool app_set_channel(app_t *a, int channel)
 {
     if (channel != 1 && channel != 2) return false;
-    if (a->ch != channel - 1) a->initial_zero = INITIAL_ZERO_NONE;
+    if (a->ch != channel - 1) a->raw_out = a->raw_in;   /* old channel's samples */
     a->ch = channel - 1;
     ads1232_select(a->io, a->ch);
     restart_filter(a);
@@ -54,7 +54,7 @@ bool app_set_gain(app_t *a, int gain)
     /* Two-bit code on GAIN1:GAIN0. */
     int code = gain == 1 ? 0 : gain == 2 ? 1 : gain == 64 ? 2 : gain == 128 ? 3 : -1;
     if (code < 0) return false;
-    a->initial_zero = INITIAL_ZERO_NONE;
+    a->initial_zero[0] = a->initial_zero[1] = INITIAL_ZERO_NONE;
     a->io->gain(code >> 1, code & 1);
     a->gain = gain;
     scale_init(&a->scale[0]);    /* old calibration is wrong at a new gain */
@@ -98,7 +98,8 @@ void app_init(app_t *a, const ads1232_io_t *io, int channel)
     a->io = io;
     a->store = NULL;
     a->ch = 0;
-    a->initial_zero = INITIAL_ZERO_NONE;
+    a->initial_zero[0] = a->initial_zero[1] = INITIAL_ZERO_NONE;
+    a->raw_in = a->raw_out = 0;
     a->stream_mode = CLI_STREAM_OFF;
     a->stream_last_ms = 0;
     a->adc_fault = false;
@@ -146,11 +147,16 @@ void app_poll(app_t *a)
     if (a->discard > 0) { a->discard--; return; }
     scale_t *s = &a->scale[a->ch];
     scale_push(s, raw);
-    if (a->initial_zero == INITIAL_ZERO_PENDING &&
-        scale_stable(s) && !scale_saturated(s)) {
-        a->initial_zero = scale_initial_zero(s) ?
-                          INITIAL_ZERO_DONE : INITIAL_ZERO_OUT_OF_RANGE;
+    if (a->stream_mode == CLI_STREAM_RAW) {
+        if (a->raw_in - a->raw_out == RAW_QUEUE) a->raw_out++;   /* drop oldest */
+        a->raw_q[a->raw_in++ % RAW_QUEUE] = raw;
     }
-    if (a->initial_zero != INITIAL_ZERO_PENDING)
-        scale_track_zero(s, a->last_ms);
+    /* Out of range is retried, so unloading the platform clears it. */
+    initial_zero_state_t *iz = &a->initial_zero[a->ch];
+    if (*iz == INITIAL_ZERO_PENDING || *iz == INITIAL_ZERO_OUT_OF_RANGE) {
+        if (scale_stable(s) && !scale_saturated(s))
+            *iz = scale_initial_zero(s) ? INITIAL_ZERO_DONE : INITIAL_ZERO_OUT_OF_RANGE;
+        return;                      /* no tracking until zeroed */
+    }
+    scale_track_zero(s, a->last_ms);
 }

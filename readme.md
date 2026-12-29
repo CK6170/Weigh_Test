@@ -1,14 +1,19 @@
 # Two-channel weighing firmware
 
 Experimental STM32 firmware for a weighing board with an ADS1232 ADC. It reads
-one selected load-cell channel at a time and provides a text console over
-RS-485. Portable weighing logic also runs in a PC simulator.
+one selected load-cell channel at a time and provides a text console on a
+TTL serial port. Portable weighing logic also runs in a PC simulator.
 
-**Hardware has not been verified.** The STM32F103C8T6, ADS1232, REF5025,
-RS-485 interface, power supply and SWD header are based on a seller brochure,
-not a schematic or board measurements. The pin assignments in
-[port/port_stm32.c](port/port_stm32.c) are placeholders, including the ADC
-control, UART and RS-485 direction pins. Do not treat them as a wiring guide.
+**Hardware has not been verified.** The pin map in
+[port/port_stm32.c](port/port_stm32.c) comes from the schematic
+`two_weight_sch_V2` (title block V1.0). Check it against the board before
+enabling `PINS_CONFIRMED`.
+
+| Signal | Pin |
+| --- | --- |
+| ADS1232 DOUT, SCLK, PDWN, SPEED | PA4, PA5, PA6, PA7 |
+| ADS1232 GAIN1, GAIN0, A0 (low = CH1) | PB0, PB1, PB2 |
+| Console TX, RX (header H5, 3.3 V TTL) | PB10, PB11 |
 
 This project is not certified for legal-for-trade use. Calibration, accuracy,
 timing and safety require verification on the actual hardware.
@@ -77,9 +82,8 @@ protection without an explicit decision.
 
 ## Console
 
-The assumed console is USART1, 115200 baud, 8N1, through a half-duplex RS-485
-transceiver. Its pins and transceiver control are unverified. The protocol is
-plain text, not Modbus.
+The console is USART3 on header H5, 115200 baud, 8N1, 3.3 V TTL. The on-board
+RS-485 transceiver is not used. The protocol is plain text, not Modbus.
 
 | Command | Action |
 | --- | --- |
@@ -91,6 +95,7 @@ plain text, not Modbus.
 | `gain 1\|2\|64\|128` | Set ADC gain; changing gain clears calibration. |
 | `rate 10\|80` | Set ADC samples per second. |
 | `stream b\|w\|both` | Report counts, weight, or both every 250 ms. |
+| `stream raw` | Send `number,counts` for every conversion; a gap in the numbers means lost samples. |
 | `stream off` | Stop continuous reporting. |
 | `filter 0..4`, `filter <taps> <stages>` | Select a preset or custom moving-average filter. |
 | `info`, `help` | Show settings or command help. |
@@ -102,24 +107,21 @@ The defaults are 15 kg capacity, 5 g division, gain 128, 80 samples/s and a
 four-stage, three-tap filter. Adjust [inc/config.h](inc/config.h) and rebuild
 as needed. Channel selection is available through the console; the firmware
 does not enforce a fixed single-channel configuration.
-Streaming sends unsolicited reports over the shared RS-485 bus; enable it only
-when the other connected devices permit it. It stops on reset.
+Streaming stops on reset. Long replies such as `x` and `n` can delay sampling.
 
 ## Zero and storage behavior
 
-After saved calibration is restored, the selected channel waits for a stable,
-unsaturated reading and attempts initial zero once, from **-5% to +15% of
-capacity** relative to calibration zero. At the default capacity, that is
--750 g to +2,250 g. A real load within this range can be zeroed: **start with
-an empty platform**. Outside the range, calibration zero is retained and the
-console reports `initial zero out of range`.
+After saved calibration is restored, each calibrated channel is zeroed once,
+the first time it is read, from **-5% to +15% of capacity** relative to
+calibration zero (-750 g to +2,250 g). A real load within this range is zeroed:
+**start with an empty platform**. Outside the range `w` reports
+`zero error, unload the platform`, weighed tare is refused, and zeroing is
+retried until the reading is in range.
 
-`center zero` indicates a stable, calibrated, unrounded gross reading within
-0.25 division of zero. Automatic zero tracking operates when stable, calibrated
-and untared, within 0.5 division of operating zero. It adjusts at up to
-0.5 division per second and stays within the configured +/-2% operating-zero
-range relative to calibration zero. Tracking does not operate while an initial
-offset is already outside that range.
+`center zero` indicates a stable reading within 0.25 division of zero. Automatic
+zero tracking operates when stable and untared, within 0.5 division of zero, at
+up to 0.5 division per second. Tracking and `z` are limited to +/-2% of capacity
+around the initial zero, or around calibration zero if there was none.
 
 Calibration and settings use two alternating flash pages with CRC checks.
 Operating zero, tracking offsets and tare are not saved. ADC timeout and
