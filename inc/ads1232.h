@@ -32,7 +32,8 @@ typedef struct {
 void    ads1232_power_up(const ads1232_io_t *io);
 /** True when DRDY/DOUT is low and a conversion may be read. */
 bool    ads1232_ready(const ads1232_io_t *io);
-void    ads1232_select(const ads1232_io_t *io, int channel);   /* 0 or 1 */
+/** Select ADC input 0 (AIN1) or 1 (AIN2). */
+void    ads1232_select(const ads1232_io_t *io, int channel);
 /** Read 24 bits and send the 25th clock; call only when ready. */
 int32_t ads1232_read(const ads1232_io_t *io);
 /** Read a ready conversion and send the 26th clock to start offset calibration. */

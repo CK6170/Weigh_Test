@@ -4,6 +4,7 @@
 #undef main
 #include <assert.h>
 
+/** Advance the simulator by 100 polls without waiting for wall time. */
 static void sim_run(app_t *a)
 {
     for (int i = 0; i < 100; i++) {
@@ -12,12 +13,14 @@ static void sim_run(app_t *a)
     }
 }
 
+/** Erase a test page in memory without touching the user's simulator file. */
 static bool memory_erase(int page)
 {
     memset(flash[page], 0xff, sizeof flash[page]);
     return true;
 }
 
+/** Write a test record in memory without touching the user's simulator file. */
 static bool memory_write(int page, const void *src, size_t n)
 {
     memcpy(flash[page], src, n);
@@ -26,6 +29,7 @@ static bool memory_write(int page, const void *src, size_t n)
 
 static const storage_io_t memory_store = { f_read, memory_erase, memory_write };
 
+/** Verify noise amplitude, invalid commands and stability-dependent operations. */
 void test_sim_noise(void)
 {
     app_t a;
@@ -83,6 +87,7 @@ void test_sim_noise(void)
     assert(scale_counts(&a.scale[0]) >= 38200 && scale_counts(&a.scale[0]) <= 38400);
 }
 
+/** Verify firmware reboot, initial zero, load shorthand and preserved simulator state. */
 void test_sim_reboot(void)
 {
     app_t a;
@@ -144,6 +149,7 @@ void test_sim_reboot(void)
     assert(!a.adc_fault);
 }
 
+/** Verify stream intervals, invalid input, tick wrap, raw streaming and reboot reset. */
 void test_sim_stream_rate(void)
 {
     app_t a;

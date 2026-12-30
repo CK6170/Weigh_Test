@@ -30,21 +30,25 @@ struct storage_io {
  */
 bool storage_start(app_t *a, const ads1232_io_t *adc, int default_channel,
                    const storage_io_t *io);
-/** Save settings and calibration. @return false if writing or verifying fails. */
+/** Save settings and calibration. @return false if validation or persistence fails. */
 bool storage_save(app_t *a);
-/** Persist a proposed calibration without applying it to the scale. */
+/**
+ * Persist a proposed calibration without applying it to the scale.
+ * @return false if validation or persistence fails
+ */
 bool storage_save_calibration(app_t *a, const scale_calibration_t *cal);
-/** Save settings with the proposed channel-lock state. */
+/** Save the proposed channel-lock state. @return false if persistence fails. */
 bool storage_save_lock(app_t *a, bool locked);
-/** Save settings with the proposed interval mode. */
+/** Save the proposed interval mode. @return false if persistence fails. */
 bool storage_save_interval(app_t *a, bool dual);
 /** Persist an unlocked recovery record and erase remaining damaged pages.
- * The caller clears the in-memory fault and lock only after success. */
+ * The caller clears the in-memory fault and lock only after success.
+ * @return false if saving or erasing fails */
 bool storage_recover_unlock(app_t *a);
 /** Get the newest valid saved record's version; false if no record exists. */
 bool storage_active_version(const app_t *a, uint16_t *version);
-/** Describe both pages field by field ("x" command). */
+/** Describe both pages ("x"); out must provide n > 0 bytes. */
 void storage_describe(const app_t *a, char *out, size_t n);
-/** Hex dump of the record area of both pages ("n" command). */
+/** Hex dump both record areas ("n"); out must provide n > 0 bytes. */
 void storage_hex(const app_t *a, char *out, size_t n);
 #endif

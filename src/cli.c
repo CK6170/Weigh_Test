@@ -19,7 +19,11 @@ static const char HELP[] =
     "stream b|w|both (default 250 ms) | stream raw (every sample) | stream off\r\n"
     "filter 0..4 (0=3x4 1=4x3 2=6x2 3=4x4 4=8x4) | filter <taps> <stages>\r\n";
 
-/* Format the reply for "b" (weight = 0) or "w" (weight = 1). */
+/**
+ * Format the selected channel's raw or weight report, including fault status.
+ * @param weight zero for raw counts, nonzero for weight
+ * @param out output buffer of n bytes
+ */
 static void show(const app_t *a, int weight, char *out, size_t n)
 {
     const scale_t *s = &a->scale[a->ch];
@@ -53,6 +57,12 @@ static void show(const app_t *a, int weight, char *out, size_t n)
                  scale_center_zero(s) ? " center zero" : "");
 }
 
+/**
+ * Produce a due periodic report or dequeue one raw sample; never waits.
+ * @param out output buffer of n bytes
+ * @param interval_ms minimum time between periodic reports; ignored for raw
+ * @return true if a report was written, false if none is due
+ */
 bool cli_stream_poll_interval(app_t *a, char *out, size_t n, uint32_t interval_ms)
 {
     if (a->stream_mode == CLI_STREAM_RAW) {
@@ -78,6 +88,7 @@ bool cli_stream_poll_interval(app_t *a, char *out, size_t n, uint32_t interval_m
     return true;
 }
 
+/** Poll the stream using the firmware's default periodic interval. */
 bool cli_stream_poll(app_t *a, char *out, size_t n)
 {
     return cli_stream_poll_interval(a, out, n, CLI_STREAM_INTERVAL_MS);

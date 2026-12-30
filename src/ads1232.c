@@ -34,7 +34,7 @@ void ads1232_power_up(const ads1232_io_t *io)
     io->pdwn(1);
 }
 
-/* @return true when a conversion is waiting (DOUT low). Does not block. */
+/** @return true when a conversion is waiting (DOUT low); does not block. */
 bool ads1232_ready(const ads1232_io_t *io) { return io->dout() == 0; }
 
 /**

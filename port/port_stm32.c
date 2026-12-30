@@ -31,20 +31,26 @@
 #define GAIN0_PORT GPIOB
 #define GAIN0_PIN  GPIO_PIN_1
 
-/* Pin functions for ads1232_io_t, see ads1232.h. */
+/** Drive the ADS1232 gain-select pins from two logical levels. */
 static void gain(int g1, int g0)
 {
     HAL_GPIO_WritePin(GAIN1_PORT, GAIN1_PIN, g1 ? GPIO_PIN_SET : GPIO_PIN_RESET);
     HAL_GPIO_WritePin(GAIN0_PORT, GAIN0_PIN, g0 ? GPIO_PIN_SET : GPIO_PIN_RESET);
 }
+/** Select the ADS1232 speed pin: 0 for 10 SPS, nonzero for 80 SPS. */
 static void speed(int f) { HAL_GPIO_WritePin(SPEED_PORT, SPEED_PIN, f ? GPIO_PIN_SET : GPIO_PIN_RESET); }
+/** Drive the ADS1232 serial clock. */
 static void sclk(int v) { HAL_GPIO_WritePin(SCLK_PORT, SCLK_PIN, v ? GPIO_PIN_SET : GPIO_PIN_RESET); }
+/** Drive the ADS1232 power-down pin. */
 static void pdwn(int v) { HAL_GPIO_WritePin(PDWN_PORT, PDWN_PIN, v ? GPIO_PIN_SET : GPIO_PIN_RESET); }
+/** Drive the ADS1232 channel-select pin. */
 static void a0(int v)   { HAL_GPIO_WritePin(A0_PORT, A0_PIN, v ? GPIO_PIN_SET : GPIO_PIN_RESET); }
+/** @return the logic level on ADS1232 DRDY/DOUT. */
 static int  dout(void)  { return HAL_GPIO_ReadPin(DOUT_PORT, DOUT_PIN) == GPIO_PIN_SET; }
+/** @return the HAL millisecond tick, which wraps as an unsigned counter. */
 static uint32_t millis(void) { return HAL_GetTick(); }
 
-/* Approximate busy-wait; check the SCLK timing on an oscilloscope. */
+/** Approximate microsecond busy-wait; verify SCLK timing on real hardware. */
 static void delay_us(uint32_t us)
 {
     for (volatile uint32_t i = us * (SystemCoreClock / 4000000u); i; i--) { }
@@ -53,7 +59,7 @@ static void delay_us(uint32_t us)
 /* Order must match the members of ads1232_io_t. */
 const ads1232_io_t board_io = { sclk, pdwn, a0, dout, delay_us, gain, speed, millis };
 
-/* Configure the ADC pins, on ports A and B. */
+/** Configure the ADC control outputs and pulled-up DOUT input on ports A and B. */
 void board_gpio_init(void)
 {
     GPIO_InitTypeDef g = {0};
@@ -94,7 +100,10 @@ static size_t tx_pos;
 static bool tx_full_notice, tx_timeout_notice, tx_notice_active, tx_timed_out;
 static uint32_t tx_last_tail, tx_last_progress_ms;
 
-/* RX is written by the interrupt; TX is written by the main loop. */
+/**
+ * Service USART3 receive, overrun and transmit-ready interrupts. RX bytes go
+ * into the receive ring; TX bytes leave the transmit ring.
+ */
 void USART3_IRQHandler(void)
 {
     uint32_t sr = USART3->SR;
@@ -121,7 +130,10 @@ void USART3_IRQHandler(void)
     }
 }
 
-/* Retain the remainder of a reply until the interrupt frees buffer space. */
+/**
+ * Copy pending reply bytes into the TX ring and enable its interrupt.
+ * @return true when the entire reply is queued, false if it must wait for space
+ */
 static bool uart_queue_pending(void)
 {
     bool was_idle = tx_head == tx_tail;
@@ -146,6 +158,10 @@ static bool uart_queue_pending(void)
     return true;
 }
 
+/**
+ * Queue the pending reply and UART notices as TX space becomes available.
+ * @return false if output remains pending because the TX ring is full
+ */
 static bool uart_pump(void)
 {
     for (;;) {
@@ -166,7 +182,11 @@ static bool uart_pump(void)
     }
 }
 
-/* Resume only at a boundary that cannot be followed by a discarded prefix. */
+/**
+ * Discard damaged input and resume only at a safe line boundary.
+ * @param len current partially collected command length
+ * @param line_overflow current command's overflow flag
+ */
 static void uart_rx_recover(unsigned *len, bool *line_overflow)
 {
     if (rx_state != RX_DISCARD && rx_state != RX_BOUNDARY && !rx_boundary_notice)
@@ -192,6 +212,10 @@ static void uart_rx_recover(unsigned *len, bool *line_overflow)
     HAL_NVIC_EnableIRQ(USART3_IRQn);
 }
 
+/**
+ * Detect a TX ring stalled for 100 ms, stop streaming and queue a timeout notice.
+ * @param a application whose stream is stopped on timeout
+ */
 static void uart_check_progress(app_t *a)
 {
     uint32_t now = HAL_GetTick();
@@ -207,7 +231,10 @@ static void uart_check_progress(app_t *a)
     }
 }
 
-/* Set up PB10/PB11, USART3 and the receive interrupt, then print a banner. */
+/**
+ * Configure PB10/PB11, USART3 and its receive interrupt, then queue a banner.
+ * @return false if HAL UART initialization fails
+ */
 bool board_uart_init(void)
 {
     __HAL_RCC_GPIOB_CLK_ENABLE();
@@ -236,7 +263,10 @@ bool board_uart_init(void)
     return true;
 }
 
-/* Collect a line and run it. CR or LF ends a command. */
+/**
+ * Process UART errors, pending replies, complete CR/LF-terminated commands
+ * and due stream reports without blocking for TX space.
+ */
 void board_uart_poll(app_t *a)
 {
     static char line[32];
@@ -283,14 +313,19 @@ void board_uart_poll(app_t *a)
    the program below this address. */
 #define STORE_ADDR 0x0800F800u
 
+/** @return flash address for storage page 0 or 1. */
 static uint32_t page_addr(int page) { return STORE_ADDR + (uint32_t)page * STORAGE_PAGE_SIZE; }
 
+/** Copy n bytes from a storage page to the caller's buffer. */
 static void flash_read(int page, void *dst, size_t n)
 {
     memcpy(dst, (const void *)(uintptr_t)page_addr(page), n);
 }
 
-/* The CPU stalls while the flash is erased or programmed. */
+/**
+ * Erase one storage page. The CPU stalls while flash is erased.
+ * @return true if the HAL erase succeeds
+ */
 static bool flash_erase(int page)
 {
     FLASH_EraseInitTypeDef e = {0};
@@ -304,6 +339,11 @@ static bool flash_erase(int page)
     return st == HAL_OK;
 }
 
+/**
+ * Program n bytes as halfwords into a storage page; n must be even.
+ * The CPU stalls during flash programming.
+ * @return true if every halfword is programmed successfully
+ */
 static bool flash_write(int page, const void *src, size_t n)
 {
     const uint8_t *p = src;
@@ -323,6 +363,10 @@ const storage_io_t board_flash = { flash_read, flash_erase, flash_write };
    30..60 kHz). 40 kHz / 64 = 625 Hz, 1250 counts = 2 s (1.3 .. 2.7 s). */
 static IWDG_HandleTypeDef iwdg;
 
+/**
+ * Start the independent watchdog with an approximately two-second timeout.
+ * @return false if the HAL cannot initialize the watchdog
+ */
 bool board_watchdog_start(void)
 {
     __HAL_DBGMCU_FREEZE_IWDG();    /* do not reset while halted in the debugger */
@@ -332,4 +376,5 @@ bool board_watchdog_start(void)
     return HAL_IWDG_Init(&iwdg) == HAL_OK;
 }
 
+/** Refresh the independent watchdog from the main loop. */
 void board_watchdog_kick(void) { HAL_IWDG_Refresh(&iwdg); }

@@ -18,7 +18,7 @@ void board_uart_poll(app_t *a);
 
 static app_t app;
 
-/* 64 MHz from the internal oscillator: needs no knowledge of the board crystal */
+/** Configure a 64 MHz clock from HSI. @return false if HAL clock setup fails. */
 static bool clock_init(void)
 {
     RCC_OscInitTypeDef osc = {0};
@@ -39,6 +39,7 @@ static bool clock_init(void)
     return HAL_RCC_ClockConfig(&clk, FLASH_LATENCY_2) == HAL_OK;
 }
 
+/** Disable interrupts and stop after initialization failure; the watchdog may reset. */
 static _Noreturn void stop(void)
 {
     /* No command processing or watchdog refresh after an initialization error.
@@ -47,6 +48,7 @@ static _Noreturn void stop(void)
     for (;;) { }
 }
 
+/** Initialize board I/O, storage and watchdog; power down the ADC on failure. */
 static inline void board_start(void)
 {
     board_gpio_init();
@@ -62,10 +64,10 @@ static inline void board_start(void)
     }
 }
 
-/* 1 ms tick used by HAL timeouts. */
+/** Advance the 1 ms HAL tick from the SysTick interrupt. */
 void SysTick_Handler(void) { HAL_IncTick(); }
 
-/* Initialise, then poll the ADC and the console forever. */
+/** Initialize and poll forever, or leave pins undriven if not confirmed. */
 int main(void)
 {
     if (HAL_Init() != HAL_OK || !clock_init()) stop();

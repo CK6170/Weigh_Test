@@ -63,12 +63,31 @@ typedef struct {
     uint32_t raw_in, raw_out;   /* samples queued / sent */
 } app_t;
 
-void app_init(app_t *a, const ads1232_io_t *io, int channel);  /* 1 or 2 */
-bool app_set_channel(app_t *a, int channel);                   /* 1 or 2 */
-bool app_set_gain(app_t *a, int gain);  /* clears weight calibration */
+/**
+ * Initialize application state and start the ADC with default settings.
+ * @param io board callbacks, valid for the lifetime of the application
+ * @param channel initial channel, 1 or 2; invalid values fall back to 1
+ */
+void app_init(app_t *a, const ads1232_io_t *io, int channel);
+/**
+ * Select one channel and flush both filters while preserving calibration and tare.
+ * Reselecting the locked channel succeeds without changing it.
+ * @return false for an invalid channel or a change while locked
+ */
+bool app_set_channel(app_t *a, int channel);
+/**
+ * Set gain to 1, 2, 64 or 128; clears both calibrations and requests ADC calibration.
+ * @return false if gain is unsupported
+ */
+bool app_set_gain(app_t *a, int gain);
+/** Set both filters and clear their histories. @return false for an invalid shape. */
 bool app_set_filter(app_t *a, int taps, int stages);
 /** Change both channels; a changed mode clears tares and invalidates staged zeros. */
 void app_set_interval(app_t *a, bool dual);
+/**
+ * Set 10 or 80 samples per second, flushing filters and invalidating staged zeros.
+ * @return false if the rate is unsupported
+ */
 bool app_set_rate(app_t *a, int sps);
 /** Poll at least once per conversion period; ADC I/O includes short delays. */
 void app_poll(app_t *a);

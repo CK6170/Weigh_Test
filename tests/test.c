@@ -22,7 +22,7 @@ static int pdwn_high, pdwn_rises, a0_writes, a0_low_writes, a0_powered_changes;
 static uint32_t word, now;
 static int busy, adc_state;   /* 0 = working, 1 = silent, 2 = DOUT stuck low */
 
-/* Fake SCLK: shifts out level[sel], counts reads and offset calibrations. */
+/** Shift out level[sel] and count simulated reads and offset calibrations. */
 static void m_sclk(int v)
 {
     if (v && !clk && pulses == 0 && !fresh) offset_cals++;   /* 26th clock */
@@ -34,7 +34,9 @@ static void m_sclk(int v)
     }
     clk = v;
 }
+/** Record simulated power-down level and rising edges. */
 static void m_pdwn(int v) { if (v && !pdwn_high) pdwn_rises++; pdwn_high = v; }
+/** Select a channel and record selection changes while powered. */
 static void m_a0(int v)
 {
     a0_writes++;
@@ -42,6 +44,7 @@ static void m_a0(int v)
     if (v != sel && pdwn_high) a0_powered_changes++;
     sel = v;
 }
+/** Return simulated data/ready state, including injected ADC faults. */
 static int  m_dout(void)
 {
     if (adc_state == 2) return 0;
@@ -52,9 +55,13 @@ static int  m_dout(void)
     }
     return out_bit;
 }
+/** @return the fake millisecond tick. */
 static uint32_t m_millis(void) { return now; }
+/** Record the simulated ADC gain pin levels. */
 static void m_gain(int a, int b) { g1 = a; g0 = b; }
+/** Record the simulated ADC speed pin level. */
 static void m_speed(int f) { fast = f; }
+/** Ignore microsecond timing in the PC ADC model. */
 static void m_delay(uint32_t u) { (void)u; }
 static const ads1232_io_t io = { m_sclk, m_pdwn, m_a0, m_dout, m_delay, m_gain, m_speed, m_millis };
 
@@ -62,13 +69,16 @@ static const ads1232_io_t io = { m_sclk, m_pdwn, m_a0, m_dout, m_delay, m_gain, 
 static uint8_t flash[2][STORAGE_PAGE_SIZE];
 /* wrong_valid_write injects a different but CRC-valid record to test readback. */
 static int fail_write, wrong_valid_write, fail_erase_page = -1;
+/** Read n bytes from the fake flash page. */
 static void f_read(int p, void *d, size_t n) { memcpy(d, flash[p], n); }
+/** Erase a fake flash page unless an erase failure is injected. */
 static bool f_erase(int p)
 {
     if (p == fail_erase_page) return false;
     memset(flash[p], 0xFF, sizeof flash[p]);
     return true;
 }
+/** Replace the last four record bytes with the CRC of the preceding bytes. */
 static void f_update_crc(int p, size_t n)
 {
     uint32_t crc = 0xffffffffu;
@@ -80,6 +90,10 @@ static void f_update_crc(int p, size_t n)
     crc = ~crc;
     memcpy(flash[p] + n - 4, &crc, sizeof crc);
 }
+/**
+ * Write a fake flash record, optionally injecting a partial write or a
+ * different CRC-valid record to exercise readback verification.
+ */
 static bool f_write(int p, const void *s, size_t n)
 {
     memcpy(flash[p], s, fail_write ? n / 2 : n);
@@ -93,13 +107,15 @@ static const storage_io_t store = { f_read, f_erase, f_write };
 
 static app_t a;
 static char reply[768];
+/** Set a test scale's span and its derived reciprocal together. */
 static void set_test_span(scale_t *s, float span)
 {
     s->span = span;
     s->inv_span = 1.0f / span;
 }
+/** Advance the fake clock and poll the application 100 times. */
 static void run(void) { for (int i = 0; i < 100; i++) { now += 12; app_poll(&a); } }
-/* Run a command; true if the reply contains expect. */
+/** Run a command, assert lowercase output and check for the expected text. */
 static int cmd(const char *line, const char *expect)
 {
     cli_exec(&a, line, reply, sizeof reply);
@@ -108,6 +124,7 @@ static int cmd(const char *line, const char *expect)
     return strstr(reply, expect) != NULL;
 }
 
+/** Run the portable logic, storage, simulator and UART PC regression tests. */
 int main(void)
 {
     /* each channel on its own: the other is never read */

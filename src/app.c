@@ -9,6 +9,11 @@ const struct filter_preset app_presets[APP_PRESETS] = {
     {3, 4}, {4, 3}, {6, 2}, {4, 4}, {8, 4}
 };
 
+/**
+ * Format a preset number and shape, or a custom filter shape.
+ * @param out receives the null-terminated name when n is nonzero
+ * @param n output buffer size in bytes
+ */
 void app_filter_name(int taps, int stages, char *out, size_t n)
 {
     for (int i = 0; i < APP_PRESETS; i++) {
@@ -20,7 +25,6 @@ void app_filter_name(int taps, int stages, char *out, size_t n)
     snprintf(out, n, "custom(%dx%d)", taps, stages);
 }
 
-/* Drop the filter contents and let the ADC settle. */
 static void restart_filter(app_t *a);
 
 /**
@@ -38,6 +42,7 @@ bool app_set_channel(app_t *a, int channel)
     return true;
 }
 
+/** Flush both channels and discard the next four ADC conversions. */
 static void restart_filter(app_t *a)
 {
     for (int i = 0; i < 2; i++) scale_flush(&a->scale[i]);
@@ -45,6 +50,10 @@ static void restart_filter(app_t *a)
     a->last_ms = a->io->millis();
 }
 
+/**
+ * Mark an ADC fault, invalidate staged zeros, flush both filters and power
+ * cycle the ADC. The next settled conversion requests offset calibration.
+ */
 static void recover_adc(app_t *a)
 {
     a->adc_fault = true;
@@ -77,6 +86,7 @@ bool app_set_gain(app_t *a, int gain)
     return true;
 }
 
+/** Apply the interval mode to both channels, clearing their tares if it changes. */
 void app_set_interval(app_t *a, bool dual)
 {
     for (int i = 0; i < 2; i++) scale_set_interval(&a->scale[i], dual);

@@ -48,7 +48,7 @@ _Static_assert(offsetof(record_t, locked) == offsetof(legacy_record_t, crc),
 _Static_assert(offsetof(record_t, dual_interval) == offsetof(lock_record_t, crc),
                "version-3 record layout changed");
 
-/* CRC-32 (polynomial 0xEDB88320) */
+/** Compute CRC-32 over n bytes using the reflected polynomial 0xEDB88320. */
 static uint32_t crc32(const void *data, size_t n)
 {
     const uint8_t *p = data;
@@ -60,6 +60,13 @@ static uint32_t crc32(const void *data, size_t n)
     return ~c;
 }
 
+/**
+ * Read and validate a page, then convert legacy counts-per-gram values to span.
+ * The CRC is checked against the original version's bytes before conversion.
+ * @param page storage page, 0 or 1
+ * @param r receives the normalized record when successful
+ * @return true if signature, version, CRC, settings and calibration are valid
+ */
 static bool load_page(const storage_io_t *io, int page, record_t *r)
 {
     io->read(page, r, sizeof *r);
@@ -99,7 +106,7 @@ static bool load_page(const storage_io_t *io, int page, record_t *r)
            r->stages >= 1 && r->stages <= FILTER_MAX_STAGES;
 }
 
-/* @return page holding the newest valid record (copied to r), or -1. */
+/** @return page holding the newest valid record (copied to r), or -1. */
 static int newest(const storage_io_t *io, record_t *r)
 {
     record_t t;
@@ -113,6 +120,7 @@ static int newest(const storage_io_t *io, record_t *r)
     return found;
 }
 
+/** @return true and write the newest valid record version, if one exists. */
 bool storage_active_version(const app_t *a, uint16_t *version)
 {
     record_t r;
@@ -121,6 +129,7 @@ bool storage_active_version(const app_t *a, uint16_t *version)
     return true;
 }
 
+/** @return true if the record-sized area of the page contains only erased bytes. */
 static bool page_blank(const storage_io_t *io, int page)
 {
     uint8_t bytes[sizeof(record_t)];
@@ -130,6 +139,13 @@ static bool page_blank(const storage_io_t *io, int page)
     return true;
 }
 
+/**
+ * Initialize the application on the saved channel and restore valid settings.
+ * A nonblank invalid page sets storage_fault and locks the channel even when
+ * the other page can be restored.
+ * @param default_channel channel to use if no valid record is found
+ * @return true if a valid record was restored
+ */
 bool storage_start(app_t *a, const ads1232_io_t *adc, int default_channel,
                    const storage_io_t *io)
 {
@@ -167,6 +183,13 @@ bool storage_start(app_t *a, const ads1232_io_t *adc, int default_channel,
     return true;
 }
 
+/**
+ * Write a new record to the page opposite the newest valid one and read it
+ * back. The candidate calibration, lock and interval override active values
+ * only in the record; this function does not apply them to the application.
+ * @param cal proposed selected-channel calibration, or NULL to keep the current one
+ * @return false if storage, calibration validation, erase, write or verification fails
+ */
 static bool save(app_t *a, const scale_calibration_t *cal, bool locked, bool dual)
 {
     if (!a->store || (cal && !scale_span_valid(cal->span))) return false;
@@ -204,23 +227,31 @@ static bool save(app_t *a, const scale_calibration_t *cal, bool locked, bool dua
     return load_page(a->store, target, &check) && !memcmp(&check, &r, sizeof r);
 }
 
+/** Save current settings and calibrations without changing application state. */
 bool storage_save(app_t *a) { return save(a, NULL, a->channel_locked, a->scale[0].dual_interval); }
 
+/** Save a proposed calibration without activating it. */
 bool storage_save_calibration(app_t *a, const scale_calibration_t *cal)
 {
     return save(a, cal, a->channel_locked, a->scale[0].dual_interval);
 }
 
+/** Save a proposed channel-lock state without applying it. */
 bool storage_save_lock(app_t *a, bool locked)
 {
     return save(a, NULL, locked, a->scale[0].dual_interval);
 }
 
+/** Save a proposed interval mode without applying it. */
 bool storage_save_interval(app_t *a, bool dual)
 {
     return save(a, NULL, a->channel_locked, dual);
 }
 
+/**
+ * Save an unlocked recovery record before erasing remaining damaged pages.
+ * @return false if saving or erasing fails; the caller retains the fault and lock
+ */
 bool storage_recover_unlock(app_t *a)
 {
     /* Keep a valid recovery record before erasing any other damaged page. */
@@ -233,7 +264,7 @@ bool storage_recover_unlock(app_t *a)
     return true;
 }
 
-/* snprintf that appends to out and never overruns it */
+/** Append formatted text to a null-terminated buffer without overrunning it. */
 static void add(char *out, size_t n, const char *fmt, ...)
 {
     size_t used = strlen(out);
@@ -243,6 +274,10 @@ static void add(char *out, size_t n, const char *fmt, ...)
     va_end(ap);
 }
 
+/**
+ * Describe each storage page, its validity and saved fields.
+ * @param out output buffer of n bytes; n must be nonzero
+ */
 void storage_describe(const app_t *a, char *out, size_t n)
 {
     out[0] = 0;
@@ -285,6 +320,10 @@ void storage_describe(const app_t *a, char *out, size_t n)
     }
 }
 
+/**
+ * Format a hexadecimal dump of the record area on both storage pages.
+ * @param out output buffer of n bytes; n must be nonzero
+ */
 void storage_hex(const app_t *a, char *out, size_t n)
 {
     out[0] = 0;

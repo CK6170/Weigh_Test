@@ -11,7 +11,7 @@
 
 _Static_assert(FILTER_MAX_TAPS <= 255, "32-bit filter sum would overflow");
 
-/* @return log2(taps) if taps is a power of two, else -1 */
+/** @return log2(taps) if taps is a supported power of two, otherwise -1. */
 static int shift_for(int taps)
 {
     for (int k = 0; k < 8; k++)
@@ -19,13 +19,14 @@ static int shift_for(int taps)
     return -1;
 }
 
+/** Discard fractional tracking credit and the previous tracking direction. */
 static void reset_tracking(scale_t *s)
 {
     s->track_credit = 0.0f;
     s->track_direction = 0;
 }
 
-/* Clear all state. The scale is uncalibrated afterwards. */
+/** Clear all state and install the default filter; the scale is uncalibrated. */
 void scale_init(scale_t *s)
 {
     memset(s, 0, sizeof *s);
@@ -37,6 +38,7 @@ void scale_init(scale_t *s)
     s->inv_span = 1.0f / s->span;
 }
 
+/** Clear filter history and tracking credit without clearing calibration or tare. */
 void scale_flush(scale_t *s)
 {
     memset(s->stage, 0, sizeof s->stage);
@@ -44,6 +46,12 @@ void scale_flush(scale_t *s)
     reset_tracking(s);
 }
 
+/**
+ * Change the moving-average cascade and discard its previous samples.
+ * @param taps samples per stage, from 1 to FILTER_MAX_TAPS
+ * @param stages number of stages, from 1 to FILTER_MAX_STAGES
+ * @return false without changing the filter if either value is out of range
+ */
 bool scale_set_filter(scale_t *s, int taps, int stages)
 {
     if (taps < 1 || taps > FILTER_MAX_TAPS || stages < 1 || stages > FILTER_MAX_STAGES)
@@ -55,6 +63,11 @@ bool scale_set_filter(scale_t *s, int taps, int stages)
     return true;
 }
 
+/**
+ * Select single or dual interval. A change clears tare and tracking credit
+ * and invalidates a staged calibration zero; selecting the current mode does nothing.
+ * @param dual true for dual interval
+ */
 void scale_set_interval(scale_t *s, bool dual)
 {
     if (s->dual_interval == dual) return;
@@ -65,11 +78,17 @@ void scale_set_interval(scale_t *s, bool dual)
     reset_tracking(s);
 }
 
+/** Convert counts relative to calibration and operating zero to unrounded grams. */
 static float gross_from_counts(const scale_t *s, int32_t counts)
 {
     return (float)(counts - s->zero_counts - s->zero_offset) * s->span;
 }
 
+/**
+ * Select the division from gross counts, resolving the dual boundary to the
+ * nearest ADC count. Before calibration, dual mode uses the low division.
+ * @return division in grams
+ */
 static int division_for_counts(const scale_t *s, int32_t counts)
 {
     if (!s->dual_interval) return DIVISION_G;
@@ -81,6 +100,7 @@ static int division_for_counts(const scale_t *s, int32_t counts)
     return DUAL_INTERVAL_HIGH_G;
 }
 
+/** @return the division in grams for the latest filtered reading. */
 int scale_division_g(const scale_t *s)
 {
     return division_for_counts(s, scale_counts(s));
@@ -118,13 +138,13 @@ void scale_push(scale_t *s, int32_t raw)
     if (s->hist_n < STABLE_LEN) s->hist_n++;
 }
 
-/* @return latest filter output, 0 while the filter is still filling. */
+/** @return latest filter output, or 0 while the filter is still filling. */
 int32_t scale_counts(const scale_t *s)
 {
     return s->hist_n ? s->hist[(s->hist_head + STABLE_LEN - 1) % STABLE_LEN] : 0;
 }
 
-/* @return true if the latest sample is at an ADC full-scale limit. */
+/** @return true if the latest raw sample is at an ADC full-scale limit. */
 bool scale_saturated(const scale_t *s)
 {
     return s->n && (s->last_raw >= 0x7FFFFF || s->last_raw <= -0x800000);
@@ -148,6 +168,10 @@ bool scale_stable(const scale_t *s)
     return (float)(hi - lo) * fabsf(s->span) <= band;
 }
 
+/**
+ * Check the unrounded gross reading against one quarter of the active division.
+ * @return true only when calibrated, stable, unsaturated and within the band
+ */
 bool scale_center_zero(const scale_t *s)
 {
     if (!s->calibrated || !scale_stable(s) || scale_saturated(s)) return false;
@@ -155,7 +179,7 @@ bool scale_center_zero(const scale_t *s)
     return fabsf(counts) * fabsf(s->span) <= scale_division_g(s) / 4.0f;
 }
 
-/* @return weight above zero, rounded to the division. */
+/** @return gross grams rounded to the active division. */
 int32_t scale_gross_g(const scale_t *s)
 {
     float g = gross_from_counts(s, scale_counts(s));
@@ -163,7 +187,7 @@ int32_t scale_gross_g(const scale_t *s)
     return (int32_t)lroundf(g / division) * division;
 }
 
-/* @return indicated gross minus tare, rounded again in dual mode. */
+/** @return indicated gross minus tare in grams, rounded again in dual mode. */
 int32_t scale_net_g(const scale_t *s)
 {
     if (!s->dual_interval) return scale_gross_g(s) - s->tare_g;
@@ -174,7 +198,7 @@ int32_t scale_net_g(const scale_t *s)
     return (int32_t)lroundf(net / division) * division;
 }
 
-/* @return true when gross weight is above capacity + 9 divisions. */
+/** @return true when indicated gross exceeds capacity plus nine divisions. */
 bool scale_overload(const scale_t *s)
 {
     return scale_gross_g(s) > CAPACITY_G + 9 * scale_division_g(s);
@@ -182,6 +206,8 @@ bool scale_overload(const scale_t *s)
 
 /**
  * Stage the empty-platform reading without changing the active calibration.
+ * A failed attempt invalidates a previously staged zero.
+ * @return false if the reading is unstable or saturated
  */
 bool scale_zero(scale_t *s)
 {
@@ -194,6 +220,7 @@ bool scale_zero(scale_t *s)
     return true;
 }
 
+/** Discard a staged calibration zero without changing the active calibration. */
 void scale_cancel_calibration(scale_t *s)
 {
     s->calibration_pending = false;
@@ -201,6 +228,7 @@ void scale_cancel_calibration(scale_t *s)
     reset_tracking(s);
 }
 
+/** Require a new zero if a calibration is currently staged. */
 void scale_invalidate_calibration_zero(scale_t *s)
 {
     if (s->calibration_pending) s->calibration_zero_valid = false;
@@ -226,7 +254,11 @@ bool scale_rezero(scale_t *s)
     return true;
 }
 
-/* Startup zero is relative to calibration zero, not the operating offset. */
+/**
+ * Set startup zero and the operating-zero range reference from the current
+ * stable reading, relative to calibration zero.
+ * @return false if uncalibrated, unstable, saturated or outside the startup range
+ */
 bool scale_initial_zero(scale_t *s)
 {
     if (!s->calibrated || !scale_stable(s) || scale_saturated(s)) return false;
@@ -241,6 +273,12 @@ bool scale_initial_zero(scale_t *s)
     return true;
 }
 
+/**
+ * Track a stable, untared reading within half a division of operating zero.
+ * Movement is limited to half a division per second and the configured range
+ * around the initial-zero reference. Ineligible readings reset tracking credit.
+ * @param now_ms current wrapping millisecond counter
+ */
 void scale_track_zero(scale_t *s, uint32_t now_ms)
 {
     int32_t offset = scale_counts(s) - s->zero_counts;
@@ -308,7 +346,11 @@ bool scale_preset_tare(scale_t *s, int32_t g)
 }
 
 /**
- * Prepare the new calibration without changing the active one.
+ * Prepare a signed grams-per-count span without changing the active calibration.
+ * @param known_g positive calibration mass in grams
+ * @param cal receives the staged zero and proposed span; use only on success
+ * @return false if zero is not staged and valid, the reading is unstable or
+ *         saturated, the count change is too small, or the span is invalid
  */
 bool scale_prepare_calibration(const scale_t *s, int32_t known_g,
                                scale_calibration_t *cal)
@@ -323,6 +365,12 @@ bool scale_prepare_calibration(const scale_t *s, int32_t known_g,
     return scale_span_valid(cal->span);
 }
 
+/**
+ * Check that a signed span and its reciprocal are finite and nonzero and
+ * that its magnitude is within the calibration and 24-bit ADC limits.
+ * @param span signed grams per count
+ * @return true if the span can be accepted
+ */
 bool scale_span_valid(float span)
 {
     if (!isfinite(span) || span == 0.0f) return false;
@@ -335,6 +383,11 @@ bool scale_span_valid(float span)
     return isfinite(inverse) && inverse != 0.0f;
 }
 
+/**
+ * Activate a validated calibration, cache its reciprocal, and clear the
+ * operating zero, initial-zero reference, tare and pending calibration.
+ * @param cal previously prepared or validated calibration
+ */
 void scale_apply_calibration(scale_t *s, const scale_calibration_t *cal)
 {
     reset_tracking(s);

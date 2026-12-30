@@ -52,7 +52,9 @@ typedef struct {
     int     track_direction;
 } scale_t;
 
+/** Clear state and install the default filter; the scale is uncalibrated. */
 void    scale_init(scale_t *s);
+/** Push one signed ADC count through the filter and update stability history. */
 void    scale_push(scale_t *s, int32_t raw);
 /** Empty the filter. Calibration and tare are kept. */
 void    scale_flush(scale_t *s);
@@ -62,27 +64,69 @@ bool    scale_set_filter(scale_t *s, int taps, int stages);
 void    scale_set_interval(scale_t *s, bool dual);
 /** In dual mode select by unrounded gross, using the low range until calibrated. */
 int     scale_division_g(const scale_t *s);
-int32_t scale_counts(const scale_t *s);              /* filtered */
-bool    scale_saturated(const scale_t *s);           /* latest raw sample at ADC limit */
+/** @return latest filtered counts, or zero before the first filter output. */
+int32_t scale_counts(const scale_t *s);
+/** @return true if the latest raw sample is at an ADC limit. */
+bool    scale_saturated(const scale_t *s);
+/** @return true if a full history is within the applicable stability band. */
 bool    scale_stable(const scale_t *s);
+/** @return true if calibrated, stable, unsaturated and within 0.25 division of zero. */
 bool    scale_center_zero(const scale_t *s);
+/** @return true if indicated gross exceeds capacity plus nine divisions. */
 bool    scale_overload(const scale_t *s);
-/** Rounded gross and net indications; dual-mode net is rounded again after tare. */
+/** @return gross grams rounded to the active division. */
 int32_t scale_gross_g(const scale_t *s);
+/** @return gross minus tare in grams; dual-mode net is rounded again. */
 int32_t scale_net_g(const scale_t *s);
-bool    scale_zero(scale_t *s);                      /* stages calibration zero */
+/**
+ * Stage a stable, unsaturated calibration zero without changing active calibration.
+ * A failure invalidates any previously staged zero.
+ * @return true if the zero was staged
+ */
+bool    scale_zero(scale_t *s);
+/** Discard a staged zero without changing active calibration. */
 void    scale_cancel_calibration(scale_t *s);
+/** Require a new zero if calibration is pending. */
 void    scale_invalidate_calibration_zero(scale_t *s);
-bool    scale_rezero(scale_t *s);                    /* operating zero */
-bool    scale_initial_zero(scale_t *s);              /* startup range */
+/**
+ * Set operating zero relative to initial zero, or calibration zero if none.
+ * On success clear tare; reject uncalibrated, unstable, saturated or out-of-range readings.
+ * @return true if operating zero was set
+ */
+bool    scale_rezero(scale_t *s);
+/**
+ * Set initial zero and the operating range reference relative to calibration zero.
+ * @return false if uncalibrated, unstable, saturated or outside the startup range
+ */
+bool    scale_initial_zero(scale_t *s);
+/**
+ * Track stable, untared readings within half a division of zero at a maximum
+ * rate of half a division per second, within the configured zero range.
+ * @param now_ms current wrapping millisecond counter
+ */
 void    scale_track_zero(scale_t *s, uint32_t now_ms);
-bool    scale_tare(scale_t *s);                      /* toggles: clears an active tare */
-bool    scale_preset_tare(scale_t *s, int32_t g);    /* 0 clears */
-/** Prepare without modifying active calibration; the caller can persist it first. */
+/**
+ * Clear an active tare, or set tare to the current indicated gross weight.
+ * @return false if a new tare is unstable, saturated, overloaded or negative
+ */
+bool    scale_tare(scale_t *s);
+/**
+ * Set a preset tare rounded to the active division.
+ * @param g tare in grams; zero clears it
+ * @return false if out of range or nonzero while uncalibrated
+ */
+bool    scale_preset_tare(scale_t *s, int32_t g);
+/**
+ * Prepare a signed span without changing active calibration; it may be saved
+ * before activation. A valid staged zero and stable, unsaturated load are required.
+ * @param known_g positive calibration mass in grams
+ * @param cal candidate output, valid only if this function succeeds
+ * @return true if the count change and resulting span are valid
+ */
 bool    scale_prepare_calibration(const scale_t *s, int32_t known_g,
                                   scale_calibration_t *cal);
 /** True if span is finite and within the physically calibratable range. */
 bool    scale_span_valid(float span);
-/** Activate a prepared calibration and clear operating zero and tare. */
+/** Activate a validated calibration, clearing operating zero, tare and staging. */
 void    scale_apply_calibration(scale_t *s, const scale_calibration_t *cal);
 #endif

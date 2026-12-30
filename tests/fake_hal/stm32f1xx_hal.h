@@ -102,30 +102,46 @@ void test_disable_irq(void);
 #define __HAL_RCC_CLEAR_RESET_FLAGS() ((void)0)
 #define __HAL_DBGMCU_FREEZE_IWDG() ((void)0)
 
+/** Return the injected HAL initialization result. */
 static inline HAL_StatusTypeDef HAL_Init(void) { return test_hal_init_status; }
+/** Count oscillator configuration calls and return the injected result. */
 static inline HAL_StatusTypeDef HAL_RCC_OscConfig(RCC_OscInitTypeDef *osc)
 { (void)osc; test_osc_calls++; return test_osc_status; }
+/** Count clock configuration calls and return the injected result. */
 static inline HAL_StatusTypeDef HAL_RCC_ClockConfig(RCC_ClkInitTypeDef *clk, uint32_t latency)
 { (void)clk; (void)latency; test_clock_calls++; return test_clock_status; }
+/** Ignore tick increments in this fake HAL. */
 static inline void HAL_IncTick(void) { }
+/** Ignore writes to simulated GPIO pins. */
 static inline void HAL_GPIO_WritePin(GPIO_TypeDef *p, uint32_t n, int v)
 { (void)p; (void)n; (void)v; }
+/** Return a low level for simulated GPIO reads. */
 static inline int HAL_GPIO_ReadPin(GPIO_TypeDef *p, uint32_t n)
 { (void)p; (void)n; return 0; }
+/** Ignore simulated GPIO configuration. */
 static inline void HAL_GPIO_Init(GPIO_TypeDef *p, GPIO_InitTypeDef *g)
 { (void)p; (void)g; }
+/** Return the injected UART initialization result. */
 static inline HAL_StatusTypeDef HAL_UART_Init(UART_HandleTypeDef *u)
 { (void)u; return test_uart_status; }
+/** Ignore enabling an interrupt in the fake HAL. */
 static inline void HAL_NVIC_EnableIRQ(int irq) { (void)irq; }
+/** Ignore disabling an interrupt in the fake HAL. */
 static inline void HAL_NVIC_DisableIRQ(int irq) { (void)irq; }
+/** Ignore flash unlocking in the fake HAL. */
 static inline void HAL_FLASH_Unlock(void) { }
+/** Ignore flash locking in the fake HAL. */
 static inline void HAL_FLASH_Lock(void) { }
+/** Report a successful flash erase without accessing hardware. */
 static inline HAL_StatusTypeDef HAL_FLASHEx_Erase(FLASH_EraseInitTypeDef *e, uint32_t *bad)
 { (void)e; (void)bad; return HAL_OK; }
+/** Report successful flash programming without accessing hardware. */
 static inline HAL_StatusTypeDef HAL_FLASH_Program(uint32_t type, uint32_t addr, uint16_t data)
 { (void)type; (void)addr; (void)data; return HAL_OK; }
+/** Return the injected watchdog initialization result. */
 static inline HAL_StatusTypeDef HAL_IWDG_Init(IWDG_HandleTypeDef *w)
 { (void)w; return test_iwdg_status; }
+/** Report a successful watchdog refresh without accessing hardware. */
 static inline HAL_StatusTypeDef HAL_IWDG_Refresh(IWDG_HandleTypeDef *w)
 { (void)w; return HAL_OK; }
 

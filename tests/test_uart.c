@@ -12,17 +12,22 @@ IWDG_TypeDef test_iwdg;
 uint32_t SystemCoreClock = 64000000;
 HAL_StatusTypeDef test_uart_status, test_iwdg_status;
 static uint32_t now;
+/** @return the shared fake HAL tick. */
 uint32_t HAL_GetTick(void) { return now; }
+/** @return the fake ADC callback tick. */
 static uint32_t millis(void) { return now; }
 static const ads1232_io_t io = { .millis = millis };
 
+/** Simulate a blank flash read that takes 50 ms. */
 static void slow_read(int page, void *dst, size_t n)
 {
     (void)page;
     memset(dst, 0xff, n);
     now += 50;
 }
+/** Reject erase operations on the read-only slow test store. */
 static bool unused_erase(int page) { (void)page; return false; }
+/** Reject writes on the read-only slow test store. */
 static bool unused_write(int page, const void *src, size_t n)
 { (void)page; (void)src; (void)n; return false; }
 static const storage_io_t slow_store = { slow_read, unused_erase, unused_write };
@@ -32,6 +37,7 @@ bool board_watchdog_start(void);
 void board_uart_poll(app_t *a);
 void USART3_IRQHandler(void);
 
+/** Inject each byte of a string through the simulated USART receive interrupt. */
 static void receive(const char *s)
 {
     while (*s) {
@@ -41,6 +47,10 @@ static void receive(const char *s)
     }
 }
 
+/**
+ * Poll the UART and simulate TX-ready interrupts until the output is drained.
+ * @param out receives the transmitted text in an n-byte buffer
+ */
 static void drain(app_t *a, char *out, size_t n)
 {
     size_t used = 0;
@@ -61,6 +71,7 @@ static void drain(app_t *a, char *out, size_t n)
     assert(!"UART did not drain");
 }
 
+/** Test UART initialization, buffering, timeouts and damaged-input recovery. */
 void test_uart(void)
 {
     app_t a = {0};

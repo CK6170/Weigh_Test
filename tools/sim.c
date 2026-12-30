@@ -53,7 +53,7 @@ static void m_sclk(int v)
     }
     clk = v;
 }
-/* Model the post-read high level and the two injected DOUT fault states. */
+/** Return the simulated DOUT level, including post-read and injected fault states. */
 static int  m_dout(void)
 {
     if (adc_state == 2) return 0;
@@ -64,17 +64,22 @@ static int  m_dout(void)
     }
     return out_bit;
 }
+/** @return simulated wrapping millisecond counter. */
 static uint32_t m_millis(void) { return sim_ms; }
-/* The model does not simulate PDWN, speed-pin or microsecond timing. */
+/** Ignore a pin change; the model does not simulate PDWN or SPEED timing. */
 static void m_pin(int v) { (void)v; }
+/** Select simulated ADC channel 0 or 1. */
 static void m_a0(int v) { sel = v; }
+/** Ignore microsecond delays; the model does not simulate serial timing. */
 static void m_delay(uint32_t u) { (void)u; }
+/** Update simulated sensitivity from the ADS1232 gain pin levels. */
 static void m_gain(int a, int b) { static const int t[] = {1, 2, 64, 128}; gain_now = t[a * 2 + b]; }
 static const ads1232_io_t io = { m_sclk, m_pin, m_a0, m_dout, m_delay, m_gain, m_pin, m_millis };
 
 /* The two flash pages live in a file, so they survive restarting. */
 #define FLASH_FILE "sim_flash.bin"
 static uint8_t flash[2][STORAGE_PAGE_SIZE];
+/** Persist both simulated flash pages to the simulator's working directory. */
 static bool keep(void)
 {
     FILE *f = fopen(FLASH_FILE, "wb");
@@ -82,11 +87,15 @@ static bool keep(void)
     bool ok = fwrite(flash, sizeof flash, 1, f) == 1;
     return fclose(f) == 0 && ok;
 }
+/** Copy n bytes from simulated flash page p into dst. */
 static void f_read(int p, void *dst, size_t n) { memcpy(dst, flash[p], n); }
+/** Erase a simulated page and persist the pages. @return false on file failure. */
 static bool f_erase(int p) { memset(flash[p], 0xFF, STORAGE_PAGE_SIZE); return keep(); }
+/** Write n bytes to a simulated page and persist it. @return false on file failure. */
 static bool f_write(int p, const void *src, size_t n) { memcpy(flash[p], src, n); return keep(); }
 static const storage_io_t store = { f_read, f_erase, f_write };
 
+/** @return the monotonic wall-clock time in wrapping milliseconds; exit on error. */
 static uint32_t wall_ms(void)
 {
     struct timespec t;
@@ -97,6 +106,10 @@ static uint32_t wall_ms(void)
     return (uint32_t)((uint64_t)t.tv_sec * 1000u + (uint32_t)t.tv_nsec / 1000000u);
 }
 
+/**
+ * Restart the simulated firmware and reload flash without changing simulated
+ * load, noise or injected ADC faults. Streaming returns to its default interval.
+ */
 static void boot(app_t *a)
 {
     sim_ms = 0;
@@ -109,6 +122,10 @@ static void boot(app_t *a)
          "no saved settings, using defaults");
 }
 
+/**
+ * Parse a complete integer load in grams and update the simulated platform.
+ * Invalid input prints an error and leaves the previous load unchanged.
+ */
 static void set_load(const char *text)
 {
     char *end;
@@ -126,6 +143,12 @@ static void set_load(const char *text)
     load_g = (int)value;
 }
 
+/**
+ * Execute a simulator-only command or forward it to the firmware console.
+ * @param line null-terminated command without its line ending
+ * @param out reply buffer of n bytes for forwarded console commands
+ * @return false for an exit command, true to continue
+ */
 static bool command(app_t *a, char *line, char *out, size_t n)
 {
     if (!strcmp(line, "exit") || !strcmp(line, "quit") || !strcmp(line, "q")) return false;
@@ -193,6 +216,11 @@ static bool command(app_t *a, char *line, char *out, size_t n)
     return true;
 }
 
+/**
+ * Load simulated flash and run the interactive console. Streaming follows
+ * wall time; otherwise the model advances between commands.
+ * @return failure if input, clock or simulator storage initialization fails
+ */
 int main(void)
 {
     app_t a; char line[64], out[768];
