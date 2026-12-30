@@ -77,6 +77,8 @@ void board_gpio_init(void)
 static UART_HandleTypeDef uart;
 static volatile uint8_t rx[128];
 static volatile uint32_t rx_head, rx_tail;
+/* After loss, DISCARD drops bytes until a terminator. BOUNDARY is safe only
+   while no later partial line has arrived; WAIT_BOUNDARY requires a new one. */
 typedef enum {
     RX_NORMAL, RX_DISCARD, RX_BOUNDARY, RX_WAIT_BOUNDARY
 } rx_state_t;
@@ -85,6 +87,8 @@ static volatile bool rx_boundary_notice;
 static bool rx_error_notice;
 static volatile uint8_t tx[512];
 static volatile uint32_t tx_head, tx_tail;
+/* Pending points to a reply or notice until it has been copied into tx. The
+   main loop must not overwrite the reply buffer while bytes remain pending. */
 static const char *tx_pending;
 static size_t tx_pos;
 static bool tx_full_notice, tx_timeout_notice, tx_notice_active, tx_timed_out;
@@ -167,6 +171,7 @@ static void uart_rx_recover(unsigned *len, bool *line_overflow)
 {
     if (rx_state != RX_DISCARD && rx_state != RX_BOUNDARY && !rx_boundary_notice)
         return;
+    /* Protect the ISR-owned state while discarding the partial line and ring. */
     HAL_NVIC_DisableIRQ(USART3_IRQn);
     if (rx_state == RX_DISCARD || rx_state == RX_BOUNDARY) {
         rx_tail = rx_head;

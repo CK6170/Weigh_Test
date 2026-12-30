@@ -39,8 +39,24 @@ make sim
 ```
 
 In the simulator, `help` lists console commands. Simulator-only commands
-include `load <grams>`, `adc off`, `adc low`, `adc on`, and `exit`.
+include `load <grams>` (or just `<grams>`), `reboot`, `stream rate <ms>`, `noise <grams>`,
+`noise off`, `noise default`, `adc off`, `adc low`, `adc on`, and `exit`.
 Settings and calibration persist in `sim_flash.bin` in the current directory.
+
+`reboot` restarts the simulated firmware, reloads saved settings and repeats
+initial zero. The simulated load, noise setting and ADC fault state stay as
+they were; unsaved firmware settings and tare are lost.
+
+`stream rate <ms>` sets the simulator's `b`, `w` and `both` report interval to
+50-500 ms. It defaults to 250 ms and resets on `reboot`. It does not change
+the ADC rate or per-conversion `stream raw`. Firmware streaming remains at
+250 ms.
+
+`noise <grams>` sets the simulated random noise amplitude to +/- that many
+grams (0 to capacity); `noise off` disables it. `noise default` restores the
+original +/-100 ADC counts, which is also the startup default. Noise settings
+are not saved. Filtering reduces the noise seen by the stability check, so a
+larger amplitude or `filter 1 1` can help test unstable readings.
 
 Example calibration:
 
@@ -130,10 +146,16 @@ If a nonempty saved record is invalid, the channel is locked and weighing is
 disabled. After inspecting the storage error, `unlock yes` explicitly accepts
 the newest valid record; if neither record is valid, it resets the stored
 settings and calibration. Existing version-2 calibration records are restored
-unlocked and upgraded on the next save.
+unlocked. Version-2, version-3 and version-4 calibrations are converted from
+counts per gram to signed span (grams per count), and saved as version 5 on the
+next save. The `x` command shows each stored span in grams per count.
+Calibrations outside the range possible with the current capacity, the
+minimum 1,000-count calibration change and the 24-bit ADC are rejected.
+Older firmware cannot read version 5; keep a backup before downgrading.
 The default single-interval mode uses 5 g divisions. Dual-interval mode uses
 2 g up to 6 kg gross and 5 g above 6 kg gross, including for net indications.
-Net is computed from the indicated gross minus tare and rounded to the
+The 6 kg transition is resolved to the nearest ADC count. Net is computed from
+the indicated gross minus tare and rounded to the
 gross-selected division, so displayed net may not equal that subtraction
 exactly. Changing interval modes clears tare on both channels and requires
 repeating any staged calibration zero. Version-2 and version-3 records load in

@@ -41,6 +41,8 @@ static bool clock_init(void)
 
 static _Noreturn void stop(void)
 {
+    /* No command processing or watchdog refresh after an initialization error.
+       An already-running watchdog may still reset the MCU. */
     __disable_irq();
     for (;;) { }
 }
@@ -52,6 +54,7 @@ static inline void board_start(void)
         board_io.pdwn(0);
         stop();
     }
+    /* A storage fault is handled by the console; it is not an init failure. */
     storage_start(&app, &board_io, LC_CHANNEL, &board_flash);
     if (!board_watchdog_start()) {
         board_io.pdwn(0);

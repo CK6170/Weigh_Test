@@ -11,7 +11,7 @@
 
 typedef struct {
     int32_t zero_counts;
-    float counts_per_g;
+    float span;               /* signed grams per ADC count */
 } scale_calibration_t;
 
 /**
@@ -34,7 +34,8 @@ typedef struct {
     int32_t hist[STABLE_LEN];
     int     hist_n, hist_head;
     int32_t zero_counts;     /* empty platform */
-    float   counts_per_g;    /* from span calibration */
+    float   span;            /* signed grams per count; negative for reversed wiring */
+    float   inv_span;        /* derived counts per gram for count-domain limits */
     int32_t zero_offset;     /* operating zero, relative to zero_counts */
     int32_t tare_g;
     int32_t zero_ref;        /* initial zero, relative to zero_counts; the
@@ -44,8 +45,8 @@ typedef struct {
     int32_t last_raw;        /* latest unfiltered sample */
     bool    calibrated;
     bool    calibration_pending;
-    bool    calibration_zero_valid;
-    int32_t calibration_zero;
+    bool    calibration_zero_valid; /* a pending zero must be restaged if false */
+    int32_t calibration_zero;        /* staged zero; not active until calibration */
     uint32_t track_ms;
     float   track_credit;
     int     track_direction;
@@ -57,14 +58,16 @@ void    scale_push(scale_t *s, int32_t raw);
 void    scale_flush(scale_t *s);
 /** Change the filter shape and flush. @return false if out of range. */
 bool    scale_set_filter(scale_t *s, int taps, int stages);
-/** Change interval mode, clearing tare and invalidating a staged zero. */
+/** If the mode changes, clear tare and invalidate any staged calibration zero. */
 void    scale_set_interval(scale_t *s, bool dual);
+/** In dual mode select by unrounded gross, using the low range until calibrated. */
 int     scale_division_g(const scale_t *s);
 int32_t scale_counts(const scale_t *s);              /* filtered */
 bool    scale_saturated(const scale_t *s);           /* latest raw sample at ADC limit */
 bool    scale_stable(const scale_t *s);
 bool    scale_center_zero(const scale_t *s);
 bool    scale_overload(const scale_t *s);
+/** Rounded gross and net indications; dual-mode net is rounded again after tare. */
 int32_t scale_gross_g(const scale_t *s);
 int32_t scale_net_g(const scale_t *s);
 bool    scale_zero(scale_t *s);                      /* stages calibration zero */
@@ -75,7 +78,11 @@ bool    scale_initial_zero(scale_t *s);              /* startup range */
 void    scale_track_zero(scale_t *s, uint32_t now_ms);
 bool    scale_tare(scale_t *s);                      /* toggles: clears an active tare */
 bool    scale_preset_tare(scale_t *s, int32_t g);    /* 0 clears */
+/** Prepare without modifying active calibration; the caller can persist it first. */
 bool    scale_prepare_calibration(const scale_t *s, int32_t known_g,
                                   scale_calibration_t *cal);
+/** True if span is finite and within the physically calibratable range. */
+bool    scale_span_valid(float span);
+/** Activate a prepared calibration and clear operating zero and tare. */
 void    scale_apply_calibration(scale_t *s, const scale_calibration_t *cal);
 #endif

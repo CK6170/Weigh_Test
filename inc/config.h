@@ -11,7 +11,8 @@
 
 /* Weighing range (e = d) and ADC defaults. */
 #define CAPACITY_G        15000
-#define DIVISION_G        5
+#define DIVISION_G        5     /* single-interval mode */
+/* Dual mode selects the division from unrounded gross weight. */
 #define DUAL_INTERVAL_LIMIT_G 6000
 #define DUAL_INTERVAL_LOW_G   2
 #define DUAL_INTERVAL_HIGH_G  5
@@ -28,7 +29,7 @@
 #define FILTER_MAX_STAGES 4
 #define STABLE_LEN        16    /* filtered outputs checked for stability */
 #define ZERO_RANGE_PCT    2     /* "z" and tracking limit, +/- % of capacity */
-#define STABLE_BAND_G     DIVISION_G     /* max spread inside the filter window */
+#define STABLE_BAND_G     DIVISION_G     /* single-mode max spread in history */
 /* Initial zero range is relative to calibration zero. "z" and tracking are then
    limited to ZERO_RANGE_PCT around the initial zero. */
 #define INITIAL_ZERO_MIN_PCT (-5)

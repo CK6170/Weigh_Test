@@ -4,11 +4,14 @@
  * The z zero and the tare are not stored.
  */
 #include <stdarg.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include "storage.h"
 
-#define VERSION 4u
+/* v2-v4 store counts/g; v5 stores signed grams/count in the same slot. */
+#define VERSION 5u
+#define INTERVAL_VERSION 4u
 #define LOCK_VERSION 3u
 #define LEGACY_VERSION 2u
 
@@ -16,7 +19,7 @@ typedef struct {
     uint16_t signature, version;
     uint32_t seq;
     int32_t  channel, gain, sps, taps, stages;
-    struct { int32_t zero_counts; float counts_per_g; int32_t calibrated; } cal[2];
+    struct { int32_t zero_counts; float span; int32_t calibrated; } cal[2];
     uint32_t crc;
 } legacy_record_t;
 
@@ -24,7 +27,7 @@ typedef struct {
     uint16_t signature, version;
     uint32_t seq;
     int32_t  channel, gain, sps, taps, stages;
-    struct { int32_t zero_counts; float counts_per_g; int32_t calibrated; } cal[2];
+    struct { int32_t zero_counts; float span; int32_t calibrated; } cal[2];
     int32_t locked;
     uint32_t crc;
 } lock_record_t;
@@ -33,7 +36,7 @@ typedef struct {
     uint16_t signature, version;
     uint32_t seq;
     int32_t  channel, gain, sps, taps, stages;
-    struct { int32_t zero_counts; float counts_per_g; int32_t calibrated; } cal[2];
+    struct { int32_t zero_counts; float span; int32_t calibrated; } cal[2];
     int32_t locked;
     int32_t dual_interval;
     uint32_t crc;             /* last, so an interrupted write is detected */
@@ -61,6 +64,7 @@ static bool load_page(const storage_io_t *io, int page, record_t *r)
 {
     io->read(page, r, sizeof *r);
     if (r->signature != STORAGE_SIGNATURE) return false;
+    /* Validate the original bytes before filling fields absent in old formats. */
     if (r->version == LEGACY_VERSION) {
         legacy_record_t old;
         memcpy(&old, r, sizeof old);
@@ -74,8 +78,18 @@ static bool load_page(const storage_io_t *io, int page, record_t *r)
         if (old.crc != crc32(&old, offsetof(lock_record_t, crc))) return false;
         r->dual_interval = 0;
         r->crc = old.crc;
-    } else if (r->version != VERSION ||
+    } else if ((r->version != VERSION && r->version != INTERVAL_VERSION) ||
                r->crc != crc32(r, offsetof(record_t, crc))) return false;
+    for (int i = 0; i < 2; i++) {
+        if (r->cal[i].calibrated != 0 && r->cal[i].calibrated != 1) return false;
+        if (!r->cal[i].calibrated) continue;
+        float factor = r->cal[i].span;
+        if (r->version < VERSION) {
+            if (!isfinite(factor) || factor == 0.0f) return false;
+            r->cal[i].span = 1.0f / factor;
+        }
+        if (!scale_span_valid(r->cal[i].span)) return false;
+    }
     return (r->channel == 1 || r->channel == 2) &&
            (r->locked == 0 || r->locked == 1) &&
            (r->dual_interval == 0 || r->dual_interval == 1) &&
@@ -121,6 +135,7 @@ bool storage_start(app_t *a, const ads1232_io_t *adc, int default_channel,
 {
     record_t r;
     bool found = newest(io, &r) >= 0;
+    /* Do not silently use an older unlocked record if another page is damaged. */
     bool damaged = false;
     for (int page = 0; page < 2; page++) {
         record_t check;
@@ -142,11 +157,9 @@ bool storage_start(app_t *a, const ads1232_io_t *adc, int default_channel,
     a->storage_fault = damaged;
 
     for (int i = 0; i < 2; i++) {
-        float k = r.cal[i].counts_per_g;
-        if (!r.cal[i].calibrated || k == 0.0f || k != k) continue;
-        a->scale[i].zero_counts = r.cal[i].zero_counts;
-        a->scale[i].counts_per_g = k;
-        a->scale[i].calibrated = true;
+        if (!r.cal[i].calibrated) continue;
+        scale_calibration_t cal = { r.cal[i].zero_counts, r.cal[i].span };
+        scale_apply_calibration(&a->scale[i], &cal);
     }
     /* each channel gets its initial zero the first time it is read */
     for (int i = 0; i < 2; i++)
@@ -156,7 +169,7 @@ bool storage_start(app_t *a, const ads1232_io_t *adc, int default_channel,
 
 static bool save(app_t *a, const scale_calibration_t *cal, bool locked, bool dual)
 {
-    if (!a->store) return false;
+    if (!a->store || (cal && !scale_span_valid(cal->span))) return false;
     record_t old, r, check;
     int page = newest(a->store, &old);
 
@@ -172,13 +185,14 @@ static bool save(app_t *a, const scale_calibration_t *cal, bool locked, bool dua
     r.locked = locked;
     r.dual_interval = dual;
     for (int i = 0; i < 2; i++) {
+        if (a->scale[i].calibrated && !scale_span_valid(a->scale[i].span)) return false;
         r.cal[i].zero_counts = a->scale[i].zero_counts;
-        r.cal[i].counts_per_g = a->scale[i].counts_per_g;
+        r.cal[i].span = a->scale[i].span;
         r.cal[i].calibrated = a->scale[i].calibrated;
     }
     if (cal) {
         r.cal[a->ch].zero_counts = cal->zero_counts;
-        r.cal[a->ch].counts_per_g = cal->counts_per_g;
+        r.cal[a->ch].span = cal->span;
         r.cal[a->ch].calibrated = true;
     }
     r.crc = crc32(&r, offsetof(record_t, crc));
@@ -186,6 +200,7 @@ static bool save(app_t *a, const scale_calibration_t *cal, bool locked, bool dua
     int target = page == 0 ? 1 : 0;          /* never the newest good page */
     if (!a->store->erase(target)) return false;
     if (!a->store->write(target, &r, sizeof r)) return false;
+    /* A valid CRC alone does not prove that the proposed settings were saved. */
     return load_page(a->store, target, &check) && !memcmp(&check, &r, sizeof r);
 }
 
@@ -208,6 +223,7 @@ bool storage_save_interval(app_t *a, bool dual)
 
 bool storage_recover_unlock(app_t *a)
 {
+    /* Keep a valid recovery record before erasing any other damaged page. */
     if (!storage_save_lock(a, false)) return false;
     for (int page = 0; page < 2; page++) {
         record_t r;
@@ -238,8 +254,9 @@ void storage_describe(const app_t *a, char *out, size_t n)
         add(out, n, "page %d: sig=0x%04x ", page, (unsigned)r.signature);
         if (!ok) {
             add(out, n, "%s\r\n", r.signature != STORAGE_SIGNATURE ? "bad signature" :
-                r.version != VERSION && r.version != LOCK_VERSION &&
-                r.version != LEGACY_VERSION ? "old version" : "bad crc");
+                r.version != VERSION && r.version != INTERVAL_VERSION &&
+                r.version != LOCK_VERSION && r.version != LEGACY_VERSION ?
+                "old version" : "invalid record");
             continue;
         }
         add(out, n, "ver=%u seq=%lu crc=0x%08lx%s\r\n", (unsigned)r.version,
@@ -254,11 +271,16 @@ void storage_describe(const app_t *a, char *out, size_t n)
                 add(out, n, "  ch%d not calibrated\r\n", i + 1);
                 continue;
             }
-            /* printed as integers: the small printf has no float support */
-            float k = r.cal[i].counts_per_g;
-            long m = (long)((k < 0 ? -k : k) * 1000.0f + 0.5f);
-            add(out, n, "  ch%d zcal=%ld factor=%s%ld.%03ld\r\n", i + 1,
-                (long)r.cal[i].zero_counts, k < 0 ? "-" : "", m / 1000, m % 1000);
+            /* Scientific notation without printf float support or large casts. */
+            float span = r.cal[i].span, magnitude = fabsf(span);
+            int exponent = 0;
+            while (magnitude < 1.0f) { magnitude *= 10.0f; exponent--; }
+            while (magnitude >= 10.0f) { magnitude /= 10.0f; exponent++; }
+            unsigned long m = (unsigned long)(magnitude * 1000000.0f + 0.5f);
+            if (m >= 10000000ul) { m = 1000000ul; exponent++; }
+            add(out, n, "  ch%d zcal=%ld span=%s%lu.%06lue%d g/count\r\n", i + 1,
+                (long)r.cal[i].zero_counts, span < 0 ? "-" : "",
+                m / 1000000ul, m % 1000000ul, exponent);
         }
     }
 }

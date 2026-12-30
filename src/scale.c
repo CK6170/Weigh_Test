@@ -1,7 +1,7 @@
 /**
  * @file  scale.c
  * Weight calculation:
- *   gross = (filtered counts - zero_counts - zero_offset) / counts_per_g
+ *   gross = (filtered counts - zero_counts - zero_offset) * span
  *   net   = gross - tare
  * The display division depends on the selected interval mode.
  */
@@ -33,7 +33,8 @@ void scale_init(scale_t *s)
     s->taps = FILTER_TAPS;
     s->shift = shift_for(FILTER_TAPS);
     s->stages = FILTER_STAGES;
-    s->counts_per_g = 1000.0f;   /* placeholder until calibrated */
+    s->span = 1.0f / 1000.0f;   /* placeholder until calibrated */
+    s->inv_span = 1.0f / s->span;
 }
 
 void scale_flush(scale_t *s)
@@ -66,13 +67,16 @@ void scale_set_interval(scale_t *s, bool dual)
 
 static float gross_from_counts(const scale_t *s, int32_t counts)
 {
-    return (float)(counts - s->zero_counts - s->zero_offset) / s->counts_per_g;
+    return (float)(counts - s->zero_counts - s->zero_offset) * s->span;
 }
 
 static int division_for_counts(const scale_t *s, int32_t counts)
 {
     if (!s->dual_interval) return DIVISION_G;
-    if (!s->calibrated || gross_from_counts(s, counts) <= DUAL_INTERVAL_LIMIT_G)
+    float delta = (float)(counts - s->zero_counts - s->zero_offset);
+    if (s->span < 0) delta = -delta;
+    /* A threshold between ADC counts is resolved to the nearest count. */
+    if (!s->calibrated || delta <= DUAL_INTERVAL_LIMIT_G * fabsf(s->inv_span) + 0.5f)
         return DUAL_INTERVAL_LOW_G;
     return DUAL_INTERVAL_HIGH_G;
 }
@@ -140,15 +144,15 @@ bool scale_stable(const scale_t *s)
     }
     /* A window crossing the boundary uses the finer stability band. */
     int band = s->dual_interval ?
-        division_for_counts(s, s->counts_per_g < 0 ? hi : lo) : STABLE_BAND_G;
-    return (float)(hi - lo) <= fabsf(s->counts_per_g) * band;
+        division_for_counts(s, s->span < 0 ? hi : lo) : STABLE_BAND_G;
+    return (float)(hi - lo) * fabsf(s->span) <= band;
 }
 
 bool scale_center_zero(const scale_t *s)
 {
     if (!s->calibrated || !scale_stable(s) || scale_saturated(s)) return false;
     float counts = (float)(scale_counts(s) - s->zero_counts - s->zero_offset);
-    return fabsf(counts) <= fabsf(s->counts_per_g) * scale_division_g(s) / 4.0f;
+    return fabsf(counts) * fabsf(s->span) <= scale_division_g(s) / 4.0f;
 }
 
 /* @return weight above zero, rounded to the division. */
@@ -159,10 +163,12 @@ int32_t scale_gross_g(const scale_t *s)
     return (int32_t)lroundf(g / division) * division;
 }
 
-/* @return gross weight minus tare. */
+/* @return indicated gross minus tare, rounded again in dual mode. */
 int32_t scale_net_g(const scale_t *s)
 {
     if (!s->dual_interval) return scale_gross_g(s) - s->tare_g;
+    /* Re-round after subtraction: a tare set in the fine range may not be a
+       multiple of the coarse division. Indicated gross keeps net at zero after tare. */
     int division = scale_division_g(s);
     float net = (float)(scale_gross_g(s) - s->tare_g);
     return (int32_t)lroundf(net / division) * division;
@@ -211,8 +217,8 @@ bool scale_rezero(scale_t *s)
 {
     if (!s->calibrated || !scale_stable(s) || scale_saturated(s)) return false;
     int32_t offset = scale_counts(s) - s->zero_counts;
-    float g = fabsf((float)(offset - s->zero_ref) / s->counts_per_g);
-    if (g > CAPACITY_G * ZERO_RANGE_PCT / 100.0f) return false;
+    float limit = CAPACITY_G * ZERO_RANGE_PCT / 100.0f * fabsf(s->inv_span);
+    if (fabsf((float)(offset - s->zero_ref)) > limit + 0.5f) return false;
     reset_tracking(s);
     s->zero_offset = offset;
     s->tare_g = 0;
@@ -225,9 +231,10 @@ bool scale_initial_zero(scale_t *s)
 {
     if (!s->calibrated || !scale_stable(s) || scale_saturated(s)) return false;
     int32_t offset = scale_counts(s) - s->zero_counts;
-    float g = (float)offset / s->counts_per_g;
-    if (g < CAPACITY_G * INITIAL_ZERO_MIN_PCT / 100.0f ||
-        g > CAPACITY_G * INITIAL_ZERO_MAX_PCT / 100.0f) return false;
+    float counts = s->span < 0 ? -(float)offset : (float)offset;
+    float k = fabsf(s->inv_span);
+    if (counts < CAPACITY_G * INITIAL_ZERO_MIN_PCT / 100.0f * k - 0.5f ||
+        counts > CAPACITY_G * INITIAL_ZERO_MAX_PCT / 100.0f * k + 0.5f) return false;
     reset_tracking(s);
     s->zero_offset = offset;
     s->zero_ref = offset;
@@ -238,10 +245,10 @@ void scale_track_zero(scale_t *s, uint32_t now_ms)
 {
     int32_t offset = scale_counts(s) - s->zero_counts;
     int32_t error = offset - s->zero_offset;
-    float k = fabsf(s->counts_per_g);
-    float limit = k * CAPACITY_G * ZERO_RANGE_PCT / 100.0f;
+    float k = fabsf(s->inv_span);
+    float limit = roundf(k * CAPACITY_G * ZERO_RANGE_PCT / 100.0f);
     if (!s->calibrated || s->tare_g || !scale_stable(s) || scale_saturated(s) ||
-        fabsf((float)error) > k * scale_division_g(s) / 2.0f ||
+        fabsf((float)error) * fabsf(s->span) > scale_division_g(s) / 2.0f ||
         fabsf((float)(s->zero_offset - s->zero_ref)) > limit || !error) {
         reset_tracking(s);
         return;
@@ -257,13 +264,15 @@ void scale_track_zero(scale_t *s, uint32_t now_ms)
 
     uint32_t elapsed = now_ms - s->track_ms;
     s->track_ms = now_ms;
-    s->track_credit += (float)elapsed * (k * scale_division_g(s) / 2000.0f);
+    /* Accumulate at most half a division per second, including fractional counts. */
+    s->track_credit += k * ((float)elapsed * scale_division_g(s) / 2000.0f);
     float remaining = fabsf((float)error);
     float bound = limit - (float)direction * (float)(s->zero_offset - s->zero_ref);
     float allowed = fminf(s->track_credit, fminf(remaining, bound));
-    int32_t step = (int32_t)allowed;
+    /* Permit one float ULP at an integral count, without crossing either bound. */
+    int32_t step = (int32_t)fminf(nextafterf(allowed, INFINITY), fminf(remaining, bound));
     s->zero_offset += direction * step;
-    s->track_credit -= (float)step;
+    s->track_credit = fmaxf(0.0f, s->track_credit - (float)step);
     if (step == (int32_t)remaining || bound < 1.0f) reset_tracking(s);
 }
 
@@ -310,15 +319,28 @@ bool scale_prepare_calibration(const scale_t *s, int32_t known_g,
     int32_t d = scale_counts(s) - s->calibration_zero;
     if (d > -1000 && d < 1000) return false;     /* no real load */
     cal->zero_counts = s->calibration_zero;
-    cal->counts_per_g = (float)d / (float)known_g;
-    return true;
+    cal->span = (float)known_g / (float)d;
+    return scale_span_valid(cal->span);
+}
+
+bool scale_span_valid(float span)
+{
+    if (!isfinite(span) || span == 0.0f) return false;
+    /* A calibration uses at least 1000 counts, at most capacity grams, and
+       the difference of two signed 24-bit ADC readings. */
+    float magnitude = fabsf(span);
+    if (magnitude < 1.0f / 0xFFFFFF || magnitude > (float)CAPACITY_G / 1000.0f)
+        return false;
+    float inverse = 1.0f / span;
+    return isfinite(inverse) && inverse != 0.0f;
 }
 
 void scale_apply_calibration(scale_t *s, const scale_calibration_t *cal)
 {
     reset_tracking(s);
     s->zero_counts = cal->zero_counts;
-    s->counts_per_g = cal->counts_per_g;
+    s->span = cal->span;
+    s->inv_span = 1.0f / cal->span;
     s->calibrated = true;
     s->zero_offset = 0;
     s->zero_ref = 0;

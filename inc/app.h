@@ -1,6 +1,7 @@
 /**
  * @file  app.h
- * Application layer: owns the two scales and the ADC, and schedules channels.
+ * Application layer: owns the ADC and per-channel scale state. Only the
+ * selected channel is sampled; channels are not switched automatically.
  */
 #ifndef APP_H
 #define APP_H
@@ -8,14 +9,6 @@
 #include "ads1232.h"
 #include "scale.h"
 
-/**
- * Application state.
- * io      : board access functions
- * scale   : [0] = CH1, [1] = CH2
- * discard : samples still to drop while the ADC filter settles
- * gain    : 1, 2, 64 or 128
- * sps     : 10 or 80
- */
 /** Filter presets selected by "filter n", taps x stages, fastest first. */
 #define APP_PRESETS 5
 extern const struct filter_preset { int taps, stages; } app_presets[APP_PRESETS];
@@ -42,6 +35,11 @@ typedef enum {
 /* Conversions waiting to be sent by "stream raw". */
 #define RAW_QUEUE 8
 
+/**
+ * Application state. scale[0] is CH1 and scale[1] is CH2. Both scales share
+ * the ADC gain, rate, filter shape and interval mode, but retain separate
+ * calibration, zero and tare values.
+ */
 typedef struct {
     const ads1232_io_t *io;
     scale_t scale[2];
@@ -49,12 +47,12 @@ typedef struct {
     int ch;         /* selected channel: 0 = CH1, 1 = CH2 */
     bool channel_locked;
     bool storage_fault;
-    int discard;
-    int gain, sps;
+    int discard;       /* conversions to discard while the ADC settles */
+    int gain, sps;     /* gain: 1, 2, 64 or 128; rate: 10 or 80 SPS */
     int taps, stages;  /* filter shape, applied to both channels */
     bool adc_fault;      /* no data, or DOUT stuck low */
     bool adc_wait_low;   /* wait before retrying a persistently low DOUT */
-    uint32_t last_ms;    /* time of the last conversion */
+    uint32_t last_ms;    /* last conversion or filter/recovery restart */
     bool adc_cal;   /* run ADC offset calibration on a settled sample */
     initial_zero_state_t initial_zero[2];   /* per channel */
     cli_stream_mode_t stream_mode;
@@ -69,7 +67,9 @@ void app_init(app_t *a, const ads1232_io_t *io, int channel);  /* 1 or 2 */
 bool app_set_channel(app_t *a, int channel);                   /* 1 or 2 */
 bool app_set_gain(app_t *a, int gain);  /* clears weight calibration */
 bool app_set_filter(app_t *a, int taps, int stages);
+/** Change both channels; a changed mode clears tares and invalidates staged zeros. */
 void app_set_interval(app_t *a, bool dual);
 bool app_set_rate(app_t *a, int sps);
-void app_poll(app_t *a);   /* call often from the main loop */
+/** Poll at least once per conversion period; ADC I/O includes short delays. */
+void app_poll(app_t *a);
 #endif

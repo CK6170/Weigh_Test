@@ -16,7 +16,7 @@ static const char HELP[] =
     "save | defaults yes | x (eeprom) | n (eeprom hex)\r\n"
     "ch 1|2 | lock | unlock | gain 1|2|64|128 | rate 10|80 | info\r\n"
     "interval single|dual (saves; changing clears tare)\r\n"
-    "stream b|w|both (every 250 ms) | stream raw (every sample) | stream off\r\n"
+    "stream b|w|both (default 250 ms) | stream raw (every sample) | stream off\r\n"
     "filter 0..4 (0=3x4 1=4x3 2=6x2 3=4x4 4=8x4) | filter <taps> <stages>\r\n";
 
 /* Format the reply for "b" (weight = 0) or "w" (weight = 1). */
@@ -53,10 +53,11 @@ static void show(const app_t *a, int weight, char *out, size_t n)
                  scale_center_zero(s) ? " center zero" : "");
 }
 
-bool cli_stream_poll(app_t *a, char *out, size_t n)
+bool cli_stream_poll_interval(app_t *a, char *out, size_t n, uint32_t interval_ms)
 {
     if (a->stream_mode == CLI_STREAM_RAW) {
-        /* one "number,counts" line per conversion */
+        /* Numbers count queued samples after settling, not every ADC conversion.
+           A gap indicates a dropped queued sample. */
         if (a->raw_out == a->raw_in) return false;
         snprintf(out, n, "%lu,%ld\r\n", (unsigned long)a->raw_out,
                  (long)a->raw_q[a->raw_out % RAW_QUEUE]);
@@ -64,7 +65,7 @@ bool cli_stream_poll(app_t *a, char *out, size_t n)
         return true;
     }
     uint32_t now = a->io->millis();
-    if (a->stream_mode == CLI_STREAM_OFF || now - a->stream_last_ms < CLI_STREAM_INTERVAL_MS)
+    if (a->stream_mode == CLI_STREAM_OFF || now - a->stream_last_ms < interval_ms)
         return false;
     a->stream_last_ms = now;
     out[0] = 0;
@@ -75,6 +76,11 @@ bool cli_stream_poll(app_t *a, char *out, size_t n)
         show(a, 1, out + used, n - used);
     }
     return true;
+}
+
+bool cli_stream_poll(app_t *a, char *out, size_t n)
+{
+    return cli_stream_poll_interval(a, out, n, CLI_STREAM_INTERVAL_MS);
 }
 
 /**
@@ -173,6 +179,7 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
         else if (!storage_save_interval(a, dual))
             snprintf(out, n, "err interval, save failed\r\n");
         else {
+            /* Apply only after persistence succeeds, so failure keeps the tares. */
             app_set_interval(a, dual);
             snprintf(out, n, "ok interval %s, saved%s%s\r\n", p1,
                      changed ? ", tare cleared" : "",
@@ -200,6 +207,7 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
             snprintf(out, n, "err cal ch%d\r\n", a->ch + 1);
             return;
         }
+        /* If storage exists, save the candidate before replacing the active calibration. */
         if (a->store && !storage_save_calibration(a, &cal)) {
             snprintf(out, n, "err cal ch%d, save failed\r\n", a->ch + 1);
             return;

@@ -20,7 +20,8 @@ static int pulse(const ads1232_io_t *io)
 }
 
 /**
- * Reset the ADC with the PDWN pulse sequence. Call once after power-on.
+ * Start or reset the ADC with the PDWN pulse sequence. The application also
+ * calls this during fault recovery.
  * @param io board access functions
  */
 void ads1232_power_up(const ads1232_io_t *io)

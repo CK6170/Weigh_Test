@@ -49,7 +49,7 @@ static void recover_adc(app_t *a)
 {
     a->adc_fault = true;
     for (int i = 0; i < 2; i++) scale_invalidate_calibration_zero(&a->scale[i]);
-    restart_filter(a);
+    restart_filter(a);          /* also starts the retry interval */
     ads1232_power_up(a->io);
     a->adc_cal = true;
 }
@@ -144,6 +144,7 @@ void app_poll(app_t *a)
     uint32_t now = a->io->millis();
     bool ready = ads1232_ready(a->io);
     if (a->adc_wait_low) {
+        /* Avoid repeated clocks/resets while DOUT stays low after recovery. */
         if (ready && now - a->last_ms <= ADC_TIMEOUT_MS) return;
         a->adc_wait_low = false;
     }
@@ -154,6 +155,7 @@ void app_poll(app_t *a)
     }
     /* Offset calibration runs on the first settled conversion. */
     if (a->discard == 0 && a->adc_cal) {
+        /* The conversion read here triggers calibration and is not retained. */
         ads1232_read_and_calibrate(a->io);
         a->last_ms = a->io->millis();
         a->adc_cal = false;

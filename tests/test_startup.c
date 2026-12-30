@@ -13,6 +13,7 @@ static int gpio_calls, uart_calls, storage_calls, watchdog_calls;
 static int pdwn_calls, pdwn_value, kick_calls, poll_calls;
 static jmp_buf exit_startup;
 
+/* Escape the fail-stop loop when startup disables interrupts. */
 void test_disable_irq(void) { longjmp(exit_startup, 1); }
 static void pdwn(int value) { pdwn_calls++; pdwn_value = value; }
 const ads1232_io_t board_io = { .pdwn = pdwn };

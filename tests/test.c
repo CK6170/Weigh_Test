@@ -4,12 +4,16 @@
  */
 #include <assert.h>
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include "cli.h"
 #include "storage.h"
 
 void test_uart(void);
+void test_sim_noise(void);
+void test_sim_reboot(void);
+void test_sim_stream_rate(void);
 
 /* Simulated ADS1232 */
 static int32_t level[2] = { 8000, -3000 };
@@ -56,6 +60,7 @@ static const ads1232_io_t io = { m_sclk, m_pdwn, m_a0, m_dout, m_delay, m_gain, 
 
 /* Fake flash; fail_write simulates a power cut in the middle of a save. */
 static uint8_t flash[2][STORAGE_PAGE_SIZE];
+/* wrong_valid_write injects a different but CRC-valid record to test readback. */
 static int fail_write, wrong_valid_write, fail_erase_page = -1;
 static void f_read(int p, void *d, size_t n) { memcpy(d, flash[p], n); }
 static bool f_erase(int p)
@@ -64,19 +69,23 @@ static bool f_erase(int p)
     memset(flash[p], 0xFF, sizeof flash[p]);
     return true;
 }
+static void f_update_crc(int p, size_t n)
+{
+    uint32_t crc = 0xffffffffu;
+    for (size_t i = 0; i < n - 4; i++) {
+        crc ^= flash[p][i];
+        for (int bit = 0; bit < 8; bit++)
+            crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+    }
+    crc = ~crc;
+    memcpy(flash[p] + n - 4, &crc, sizeof crc);
+}
 static bool f_write(int p, const void *s, size_t n)
 {
     memcpy(flash[p], s, fail_write ? n / 2 : n);
     if (wrong_valid_write) {
-        uint32_t crc = 0xffffffffu;
         flash[p][n - 8] ^= 1;
-        for (size_t i = 0; i < n - 4; i++) {
-            crc ^= flash[p][i];
-            for (int bit = 0; bit < 8; bit++)
-                crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
-        }
-        crc = ~crc;
-        memcpy(flash[p] + n - 4, &crc, sizeof crc);
+        f_update_crc(p, n);
     }
     return !fail_write;
 }
@@ -84,6 +93,11 @@ static const storage_io_t store = { f_read, f_erase, f_write };
 
 static app_t a;
 static char reply[768];
+static void set_test_span(scale_t *s, float span)
+{
+    s->span = span;
+    s->inv_span = 1.0f / span;
+}
 static void run(void) { for (int i = 0; i < 100; i++) { now += 12; app_poll(&a); } }
 /* Run a command; true if the reply contains expect. */
 static int cmd(const char *line, const char *expect)
@@ -222,7 +236,7 @@ int main(void)
     int32_t old_offset = a.scale[0].zero_offset, old_ref = a.scale[0].zero_ref;
     assert(cmd("zero", "ok") && cmd("w", "calibration pending"));
     assert(a.scale[0].calibrated && a.scale[0].zero_counts == 1000 &&
-           a.scale[0].counts_per_g == 1000.0f);
+           a.scale[0].span == 1.0f / 1000.0f);
     assert(a.scale[0].zero_offset == old_offset && a.scale[0].zero_ref == old_ref &&
            a.scale[0].tare_g == 125 && a.scale[0].preset_tare);
     assert(cmd("z", "err") && cmd("t", "err") && cmd("t 123", "err"));
@@ -234,7 +248,7 @@ int main(void)
     }
     assert(cmd("save", "ok"));             /* saves the old calibration */
     assert(storage_start(&a, &io, 1, &store) && !a.scale[0].calibration_pending);
-    assert(a.scale[0].zero_counts == 1000 && a.scale[0].counts_per_g == 1000.0f);
+    assert(a.scale[0].zero_counts == 1000 && a.scale[0].span == 1.0f / 1000.0f);
     run();
 
     /* A failed calibration save keeps the old calibration and permits cancellation. */
@@ -246,7 +260,7 @@ int main(void)
     level[0] = 3101000; run();
     fail_write = 1;
     assert(cmd("cal 2000", "err cal") && strstr(reply, "save failed"));
-    assert(a.scale[0].zero_counts == 1000 && a.scale[0].counts_per_g == 1000.0f);
+    assert(a.scale[0].zero_counts == 1000 && a.scale[0].span == 1.0f / 1000.0f);
     assert(cmd("w", "calibration pending"));
     assert(cmd("filter 1", "ok") && cmd("save", "err"));
     assert(cmd("cal cancel", "ok") && !a.scale[0].calibration_pending);
@@ -254,7 +268,7 @@ int main(void)
            a.scale[0].tare_g == 125 && a.scale[0].preset_tare);
     fail_write = 0;
     assert(storage_start(&a, &io, 1, &store) && a.taps == 8);
-    assert(a.scale[0].zero_counts == 1000 && a.scale[0].counts_per_g == 1000.0f);
+    assert(a.scale[0].zero_counts == 1000 && a.scale[0].span == 1.0f / 1000.0f);
     assert(a.channel_locked && a.storage_fault && cmd("unlock yes", "saved"));
 
     /* A failed save can be retried; both values are activated and restored together. */
@@ -264,9 +278,9 @@ int main(void)
     assert(cmd("cal 2000", "save failed") && a.scale[0].calibration_pending);
     fail_write = 0;
     assert(cmd("cal 2000", "saved"));
-    assert(a.scale[0].zero_counts == 101000 && a.scale[0].counts_per_g == 1500.0f);
+    assert(a.scale[0].zero_counts == 101000 && a.scale[0].span == 1.0f / 1500.0f);
     assert(storage_start(&a, &io, 1, &store));
-    assert(a.scale[0].zero_counts == 101000 && a.scale[0].counts_per_g == 1500.0f);
+    assert(a.scale[0].zero_counts == 101000 && a.scale[0].span == 1.0f / 1500.0f);
 
     /* ADC recovery, a rate change, or a failed re-zero requires a new zero. */
     level[0] = 101000; run(); assert(cmd("zero", "ok"));
@@ -287,9 +301,10 @@ int main(void)
 
     /* EEPROM views and the signature */
     assert(cmd("x", "sig=0x4826") && strstr(reply, "active"));
-    assert(cmd("n", "000: 26 48 04 00"));
+    assert(cmd("n", "000: 26 48 05 00"));
     assert(strstr(reply, "010:"));
-    assert(cmd("x", "zcal=") && strstr(reply, "factor=") && strstr(reply, "filter="));
+    assert(cmd("x", "zcal=") && strstr(reply, "span=") &&
+           strstr(reply, "g/count") && strstr(reply, "filter="));
     assert(cmd("filter 2", "ok") && cmd("info", "filter=2(6x2)"));
     assert(cmd("filter 16 2", "ok") && cmd("info", "filter=custom(16x2)"));
     flash[0][0] = flash[1][0] = 0;             /* damage the signature */
@@ -313,18 +328,44 @@ int main(void)
             scale_init(&f);
             assert(scale_set_filter(&f, 1, 1));
             f.calibrated = true;
-            f.counts_per_g = (float)(sign * 1000);
+            set_test_span(&f, 1.0f / ((float)(sign * 1000)));
             for (int j = 0; j < STABLE_LEN; j++) scale_push(&f, sign * counts[i]);
             assert(scale_initial_zero(&f) == (i == 1 || i == 2));
             assert(f.zero_offset == ((i == 1 || i == 2) ? sign * counts[i] : 0));
         }
     }
 
+    /* Operating zero accepts its boundary but not the next count. */
+    for (int sign = -1; sign <= 1; sign += 2) {
+        scale_init(&f);
+        assert(scale_set_filter(&f, 1, 1));
+        f.calibrated = true;
+        set_test_span(&f, 1.0f / (float)(sign * 1000));
+        for (int i = 0; i < STABLE_LEN; i++) scale_push(&f, sign * 300000);
+        assert(scale_rezero(&f));
+        for (int i = 0; i < STABLE_LEN; i++) scale_push(&f, sign * 300001);
+        assert(!scale_rezero(&f));
+    }
+
+    /* Calibration uses signed grams per count, including reversed polarity. */
+    for (int sign = -1; sign <= 1; sign += 2) {
+        scale_calibration_t cal;
+        scale_init(&f);
+        assert(scale_set_filter(&f, 1, 1));
+        for (int i = 0; i < STABLE_LEN; i++) scale_push(&f, 1000);
+        assert(scale_zero(&f));
+        for (int i = 0; i < STABLE_LEN; i++) scale_push(&f, 1000 + sign * 2000000);
+        assert(scale_prepare_calibration(&f, 2000, &cal));
+        assert(cal.zero_counts == 1000 && cal.span == (float)(sign * 2000) / 2000000.0f);
+        scale_apply_calibration(&f, &cal);
+        assert(f.span == cal.span && scale_gross_g(&f) == 2000);
+    }
+
     /* Center is based on unrounded gross weight; tracking is rate limited. */
     scale_init(&f);
     assert(scale_set_filter(&f, 1, 1));
     f.calibrated = true;
-    f.counts_per_g = 1000.0f;
+    set_test_span(&f, 1.0f / (1000.0f));
     for (int i = 0; i < STABLE_LEN; i++) scale_push(&f, 1250);
     assert(scale_center_zero(&f));
     scale_push(&f, 1251);
@@ -344,7 +385,7 @@ int main(void)
         scale_init(&f);
         assert(scale_set_filter(&f, 1, 1));
         f.calibrated = true;
-        f.counts_per_g = (float)(sign * 1000);
+        set_test_span(&f, 1.0f / ((float)(sign * 1000)));
         f.zero_offset = sign * 299900;
         for (int i = 0; i < STABLE_LEN; i++) scale_push(&f, sign * 300500);
         scale_track_zero(&f, 1000);
@@ -358,7 +399,7 @@ int main(void)
     scale_init(&f);
     assert(scale_set_filter(&f, 1, 1));
     f.calibrated = true;
-    f.counts_per_g = 1.0f;
+    set_test_span(&f, 1.0f / (1.0f));
     for (int i = 0; i < STABLE_LEN; i++) scale_push(&f, 2);
     scale_track_zero(&f, 1000);
     for (int i = 1; i <= 3; i++) scale_track_zero(&f, 1000 + (uint32_t)i * 100);
@@ -420,7 +461,7 @@ int main(void)
     scale_init(&f);
     assert(scale_set_filter(&f, 1, 1));
     f.calibrated = true;
-    f.counts_per_g = 1000.0f;
+    set_test_span(&f, 1.0f / (1000.0f));
     for (int i = 0; i < STABLE_LEN; i++) scale_push(&f, 1000000);
     assert(scale_initial_zero(&f));
     for (int i = 0; i < STABLE_LEN; i++) scale_push(&f, 1001000);
@@ -431,7 +472,7 @@ int main(void)
     /* ADC endpoints are reported separately from gross-weight overload. */
     app_init(&a, &io, 1);
     a.scale[0].calibrated = true;
-    a.scale[0].counts_per_g = 1000.0f;
+    set_test_span(&a.scale[0], 1.0f / (1000.0f));
     for (int sign = -1; sign <= 1; sign += 2) {
         level[0] = sign < 0 ? -0x800000 : 0x7fffff;
         run();
@@ -453,7 +494,7 @@ int main(void)
     a.scale[0].calibration_pending = true;
     assert(cmd("w", "adc saturated"));
     a.scale[0].calibration_pending = false;
-    a.scale[0].counts_per_g = 100.0f;
+    set_test_span(&a.scale[0], 1.0f / (100.0f));
     level[0] = (CAPACITY_G + 9 * DIVISION_G) * 100;
     run();
     assert(cmd("w", "net=") && !strstr(reply, "overload"));
@@ -474,7 +515,7 @@ int main(void)
         scale_init(&multi);
         assert(scale_set_filter(&multi, 1, 1));
         multi.calibrated = true;
-        multi.counts_per_g = 1000.0f;
+        set_test_span(&multi, 1.0f / (1000.0f));
         scale_set_interval(&multi, true);
         for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
             scale_push(&multi, cases[i].counts);
@@ -489,13 +530,19 @@ int main(void)
         scale_push(&multi, 5995000);
         assert(scale_division_g(&multi) == 2 && scale_net_g(&multi) == -2);
         multi.tare_g = 0;
+        set_test_span(&multi, -1.0f / 1000.0f);
+        scale_push(&multi, -6000000);
+        assert(scale_division_g(&multi) == 2);
+        scale_push(&multi, -6000001);
+        assert(scale_division_g(&multi) == 5);
+        set_test_span(&multi, 1.0f / 1000.0f);
         scale_flush(&multi);
         for (int i = 0; i < STABLE_LEN; i++)
             scale_push(&multi, i & 1 ? 6004500 : 6000500);
         assert(scale_stable(&multi));
         scale_push(&multi, 5999500);
         assert(!scale_stable(&multi));
-        multi.counts_per_g = -1000.0f;
+        set_test_span(&multi, 1.0f / (-1000.0f));
         scale_flush(&multi);
         for (int i = 0; i < STABLE_LEN; i++)
             scale_push(&multi, i & 1 ? -6004500 : -6000500);
@@ -598,7 +645,7 @@ int main(void)
     assert(!a.channel_locked && !a.storage_fault);
     assert(cmd("info", "ver=none"));
     assert(cmd("ch 2", "ok") && cmd("lock", "saved"));
-    assert(a.channel_locked && cmd("info", "lock=on") && cmd("info", "ver=4"));
+    assert(a.channel_locked && cmd("info", "lock=on") && cmd("info", "ver=5"));
     int saved_a0_writes = a0_writes;
     assert(cmd("ch 1", "channel locked") && !app_set_channel(&a, 1));
     assert(cmd("ch 2", "ok") && cmd("defaults yes", "unlock first"));
@@ -644,7 +691,7 @@ int main(void)
     assert(!storage_start(&a, &io, 1, &store));
     level[0] = 1000; run();
     a.scale[0].calibrated = true;
-    a.scale[0].counts_per_g = 1000.0f;
+    set_test_span(&a.scale[0], 1.0f / (1000.0f));
     assert(cmd("t 123", "ok") && a.scale[0].tare_g == 125);
     a.scale[1].tare_g = 25;
     a.scale[1].preset_tare = true;
@@ -661,7 +708,7 @@ int main(void)
     assert(cmd("interval dual", "saved") && a.scale[0].tare_g == 124);
     assert(storage_start(&a, &io, 1, &store));
     assert(a.scale[0].dual_interval && a.scale[1].dual_interval &&
-           a.scale[0].calibrated && a.scale[0].counts_per_g == 1000.0f);
+           a.scale[0].calibrated && a.scale[0].span == 1.0f / 1000.0f);
     assert(cmd("gain 64", "ok") && a.scale[0].dual_interval && a.scale[1].dual_interval);
     a.scale[0].calibration_pending = a.scale[0].calibration_zero_valid = true;
     a.scale[0].tare_g = 124;
@@ -686,14 +733,14 @@ int main(void)
         assert(storage_start(&a, &io, 1, &store) && a.ch == 1 && !a.channel_locked);
         assert(cmd("info", "ver=2"));
         assert(a.scale[0].calibrated && a.scale[0].zero_counts == 1000 &&
-               a.scale[0].counts_per_g == 1000.0f);
+               a.scale[0].span == 1.0f / 1000.0f);
         assert(a.scale[1].calibrated && a.scale[1].zero_counts == -3000 &&
-               a.scale[1].counts_per_g == 500.0f);
+               a.scale[1].span == 1.0f / 500.0f);
         assert(cmd("lock", "saved"));
-        assert(cmd("info", "ver=4"));
+        assert(cmd("info", "ver=5"));
         assert(storage_start(&a, &io, 1, &store) && a.channel_locked && a.ch == 1);
         assert(a.scale[1].calibrated && a.scale[1].zero_counts == -3000 &&
-               a.scale[1].counts_per_g == 500.0f);
+               a.scale[1].span == 1.0f / 500.0f);
         flash[1][12] ^= 1;
         assert(storage_start(&a, &io, 1, &store) && a.storage_fault && a.channel_locked);
         assert(cmd("info", "ver=2"));
@@ -721,11 +768,66 @@ int main(void)
         assert(storage_start(&a, &io, 1, &store) && a.ch == 1 && a.channel_locked &&
                !a.scale[0].dual_interval && !a.scale[1].dual_interval);
         assert(cmd("info", "ver=3") && a.scale[1].calibrated &&
-               a.scale[1].zero_counts == -3000 && a.scale[1].counts_per_g == 500.0f);
-        assert(cmd("interval dual", "saved") && cmd("info", "ver=4"));
+               a.scale[1].zero_counts == -3000 && a.scale[1].span == 1.0f / 500.0f);
+        assert(cmd("interval dual", "saved") && cmd("info", "ver=5"));
         assert(storage_start(&a, &io, 1, &store) && a.channel_locked &&
                a.ch == 1 && a.scale[0].dual_interval && a.scale[1].dual_interval &&
                a.scale[1].calibrated && a.scale[1].zero_counts == -3000);
+    }
+
+    /* Version-4 retains both signed calibrations, lock and interval in v5. */
+    {
+        static const uint8_t v4[] = {
+            0x26, 0x48, 0x04, 0x00, 0x07, 0x00, 0x00, 0x00,
+            0x02, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00,
+            0x50, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00,
+            0x04, 0x00, 0x00, 0x00, 0xe8, 0x03, 0x00, 0x00,
+            0x00, 0x00, 0x7a, 0x44, 0x01, 0x00, 0x00, 0x00,
+            0x48, 0xf4, 0xff, 0xff, 0x00, 0x00, 0xfa, 0xc3,
+            0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+            0x01, 0x00, 0x00, 0x00, 0x83, 0x15, 0x73, 0x82
+        };
+        memset(flash, 0xff, sizeof flash);
+        memcpy(flash[0], v4, sizeof v4);
+        assert(storage_start(&a, &io, 1, &store) && a.ch == 1 && a.channel_locked);
+        assert(a.scale[0].dual_interval && a.scale[1].dual_interval);
+        assert(a.scale[0].zero_counts == 1000 && a.scale[0].span == 1.0f / 1000.0f);
+        assert(a.scale[1].zero_counts == -3000 && a.scale[1].span == -1.0f / 500.0f);
+        assert(cmd("info", "ver=4"));
+        assert(cmd("x", "span=1.000000e-3 g/count") &&
+               strstr(reply, "span=-2.000000e-3 g/count"));
+        assert(scale_set_filter(&a.scale[1], 1, 1));
+        scale_push(&a.scale[1], -3003000);
+        assert(scale_division_g(&a.scale[1]) == 2);
+        scale_push(&a.scale[1], -3003001);
+        assert(scale_division_g(&a.scale[1]) == 5);
+        assert(cmd("save", "ok") && cmd("info", "ver=5"));
+        assert(storage_start(&a, &io, 1, &store) && a.ch == 1 && a.channel_locked);
+        assert(a.scale[0].dual_interval && a.scale[1].dual_interval);
+        assert(a.scale[0].calibrated && a.scale[0].zero_counts == 1000 &&
+               a.scale[0].span == 1.0f / 1000.0f);
+        assert(a.scale[1].calibrated && a.scale[1].zero_counts == -3000 &&
+               a.scale[1].span == -1.0f / 500.0f);
+
+        /* CRC-valid invalid factors fail closed in old and new formats. */
+        const float invalid[] = { 0.0f, NAN, INFINITY, 0x1p-149f, 1e-30f, 1e30f };
+        for (size_t i = 0; i < sizeof invalid / sizeof invalid[0]; i++) {
+            for (int version = 4; version <= 5; version++) {
+                memset(flash, 0xff, sizeof flash);
+                memcpy(flash[0], v4, sizeof v4);
+                flash[0][2] = (uint8_t)version;
+                memcpy(flash[0] + 32, &invalid[i], sizeof invalid[i]);
+                f_update_crc(0, sizeof v4);
+                assert(!storage_start(&a, &io, 1, &store));
+                assert(a.storage_fault && a.channel_locked && !a.scale[0].calibrated);
+                assert(cmd("x", "invalid record"));
+            }
+        }
+        memset(flash, 0xff, sizeof flash);
+        assert(!storage_start(&a, &io, 1, &store));
+        scale_calibration_t bad = { 0, NAN };
+        assert(!storage_save_calibration(&a, &bad));
+        assert(flash[0][0] == 0xff && flash[1][0] == 0xff);
     }
 
     /* A damaged newer lock record must not silently restore an unlocked channel. */
@@ -757,6 +859,9 @@ int main(void)
     assert(storage_start(&a, &io, 1, &store) && !a.channel_locked && !a.storage_fault);
 
     test_uart();
+    test_sim_noise();
+    test_sim_reboot();
+    test_sim_stream_rate();
     puts("all tests passed");
     return 0;
 }
