@@ -14,7 +14,7 @@ static const char HELP[] =
     "b (brut counts) | w | z | t (again clears) | t <grams> (preset)\r\n"
     "calibration: zero, then cal <grams> | cal cancel\r\n"
     "save | defaults yes | x (eeprom) | n (eeprom hex)\r\n"
-    "ch 1|2 | lock | unlock | gain 1|2|64|128 | rate 10|80 | info\r\n"
+    "ch 1|2 | lock | unlock | gain 1|2|64|128 | rate 10|80 | info | id\r\n"
     "interval single|dual (saves; changing clears tare)\r\n"
     "stream b|w|both (default 250 ms) | stream raw (every sample) | stream off\r\n"
     "filter 0..4 (0=3x4 1=4x3 2=6x2 3=4x4 4=8x4) | filter <taps> <stages>\r\n";
@@ -112,6 +112,11 @@ void cli_exec(app_t *a, const char *line, char *out, size_t n)
     scale_t *s = &a->scale[a->ch];
     bool ok = false;
 
+    if (!strcmp(cmd, "id")) {
+        snprintf(out, n, "%s", p1[0] ? "err, type: id\r\n" :
+                 "id weigh_test protocol=1\r\n");
+        return;
+    }
     if (!strcmp(cmd, "b"))    { show(a, 0, out, n); return; }
     if (!strcmp(cmd, "x"))    { storage_describe(a, out, n); return; }
     if (!strcmp(cmd, "n"))    { storage_hex(a, out, n); return; }

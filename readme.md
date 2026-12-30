@@ -117,6 +117,7 @@ RS-485 transceiver is not used. The protocol is plain text, not Modbus.
 
 | Command | Action |
 | --- | --- |
+| `id` | Identify the firmware family and text protocol version (read-only). |
 | `b`, `w` | Show raw/filtered counts or net weight and status. |
 | `zero`, `cal <grams>`, `cal cancel` | Stage calibration zero, calibrate with a known mass, or cancel. |
 | `z` | Set operating zero within the configured range. |
@@ -134,6 +135,21 @@ RS-485 transceiver is not used. The protocol is plain text, not Modbus.
 | `save` | Save settings and calibration. |
 | `defaults yes` | Restore defaults, clear calibration, and save if storage is available. |
 | `x`, `n` | Inspect stored records or their hexadecimal contents. |
+
+For desktop identification, send `id` followed by a line ending. The exact
+response is `id weigh_test protocol=1\r\n`, on both hardware and the simulator.
+This identifies the firmware family and protocol version, not a unique board,
+firmware build, or hardware-versus-simulator mode. Arguments are rejected with
+`err, type: id\r\n`. The command does not change settings, channel, tare, zero,
+or streaming, and remains available during ADC/storage faults and channel lock.
+Identification is not authentication; opening or probing an unrelated serial
+device can still disturb it. Use a user-approved port or discovery allowlist.
+
+Desktop clients must read lines continuously: stream reports and command replies
+share the connection, and `id` does not stop streaming. Only one stream mode is
+active at a time. Multiline replies such as `help`, `x` and `n` have no explicit
+end marker; do not treat a quiet timeout or a stopped stream as proof that a
+reply is complete. Keep diagnostic output visible and serialize commands.
 
 The defaults are 15 kg capacity, 5 g division, gain 128, 80 samples/s and a
 four-stage, three-tap filter. Adjust [inc/config.h](inc/config.h) and rebuild

@@ -139,6 +139,25 @@ int main(void)
     offset_cals = 0;
     app_init(&a, &io, 1);
     assert(g1 == 1 && g0 == 1 && fast == 1);          /* 128, 80 SPS */
+    /* Identification is exact and read-only, even while streaming or faulted. */
+    {
+        app_t probe = a, before;
+        for (int mode = CLI_STREAM_OFF; mode <= CLI_STREAM_RAW; mode++) {
+            probe.stream_mode = (cli_stream_mode_t)mode;
+            probe.storage_fault = probe.adc_fault = mode != CLI_STREAM_OFF;
+            probe.channel_locked = true;
+            memcpy(&before, &probe, sizeof before);
+            cli_exec(&probe, "id", reply, sizeof reply);
+            assert(!strcmp(reply, "id weigh_test protocol=1\r\n"));
+            assert(!memcmp(&probe, &before, sizeof probe));
+            cli_exec(&probe, "id extra", reply, sizeof reply);
+            assert(!strcmp(reply, "err, type: id\r\n"));
+            cli_exec(&probe, "id extra more", reply, sizeof reply);
+            assert(!strcmp(reply, "err, type: id\r\n"));
+            assert(!memcmp(&probe, &before, sizeof probe));
+        }
+        assert(cmd("help", "info | id"));
+    }
     level[0] = 1000; run();
     assert(offset_cals == 1);
     assert(cmd("help", "eeprom") && cmd("x", "no eeprom") && cmd("n", "no eeprom"));
